@@ -1,0 +1,474 @@
+"""
+04_build_report.py
+读取四组对照实验数据 (data/processed/*.csv & experiment_summary.json) 与 300 DPI 高清图表，
+使用 python-docx 自动生成排版规范的《课程分析报告.docx》（保存至 report/ 目录）。
+"""
+import os
+import json
+import pandas as pd
+from docx import Document
+from docx.shared import Inches, Pt, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROC_DIR = os.path.join(BASE_DIR, "data", "processed")
+FIG_DIR = os.path.join(BASE_DIR, "figures")
+REPORT_DIR = os.path.join(BASE_DIR, "report")
+os.makedirs(REPORT_DIR, exist_ok=True)
+
+
+def set_cell_bg(cell, hex_color: str):
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_color}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+
+def set_cell_margins(cell, top=80, bottom=80, left=110, right=110):
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcMar = OxmlElement("w:tcMar")
+    for side, val in [("top", top), ("bottom", bottom), ("left", left), ("right", right)]:
+        node = OxmlElement(f"w:{side}")
+        node.set(qn("w:w"), str(val))
+        node.set(qn("w:type"), "dxa")
+        tcMar.append(node)
+    tcPr.append(tcMar)
+
+
+def add_styled_table(doc: Document, headers: list[str], rows: list[list[str]], col_widths=None):
+    table = doc.add_table(rows=len(rows) + 1, cols=len(headers))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.style = "Table Grid"
+
+    # 表头
+    hdr_cells = table.rows[0].cells
+    for j, h in enumerate(headers):
+        hdr_cells[j].text = ""
+        p = hdr_cells[j].paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = p.add_run(h)
+        run.bold = True
+        run.font.size = Pt(9.5)
+        run.font.color.rgb = RGBColor(255, 255, 255)
+        run.font.name = "微软雅黑"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+        set_cell_bg(hdr_cells[j], "2B5B84")
+        set_cell_margins(hdr_cells[j])
+
+    # 数据行
+    for i, row_data in enumerate(rows):
+        row_cells = table.rows[i + 1].cells
+        bg = "F4F7FA" if i % 2 == 1 else "FFFFFF"
+        for j, val in enumerate(row_data):
+            row_cells[j].text = ""
+            p = row_cells[j].paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER if j > 0 else WD_ALIGN_PARAGRAPH.LEFT
+            run = p.add_run(str(val))
+            run.font.size = Pt(9.0)
+            run.font.name = "宋体"
+            run._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+            set_cell_bg(row_cells[j], bg)
+            set_cell_margins(row_cells[j])
+
+    if col_widths:
+        for row in table.rows:
+            for j, w in enumerate(col_widths):
+                row.cells[j].width = Inches(w)
+
+    doc.add_paragraph().paragraph_format.space_after = Pt(4)
+    return table
+
+
+def add_heading(doc: Document, text: str, level: int = 1):
+    h = doc.add_heading(text, level=level)
+    for run in h.runs:
+        run.font.name = "微软雅黑"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+        run.font.color.rgb = RGBColor(27, 59, 95) if level <= 2 else RGBColor(45, 75, 110)
+    return h
+
+
+def add_body(doc: Document, text: str, bold_prefix: str = None, indent: bool = True):
+    p = doc.add_paragraph()
+    p.paragraph_format.line_spacing = 1.35
+    p.paragraph_format.space_after = Pt(5)
+    if indent:
+        p.paragraph_format.first_line_indent = Inches(0.28)
+    if bold_prefix:
+        r_pre = p.add_run(bold_prefix)
+        r_pre.bold = True
+        r_pre.font.size = Pt(10.5)
+        r_pre.font.name = "宋体"
+        r_pre._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+    r = p.add_run(text)
+    r.font.size = Pt(10.5)
+    r.font.name = "宋体"
+    r._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+    return p
+
+
+def add_bullet(doc: Document, bold_prefix: str, text: str):
+    p = doc.add_paragraph(style="List Bullet")
+    p.paragraph_format.line_spacing = 1.3
+    p.paragraph_format.space_after = Pt(3)
+    r1 = p.add_run(bold_prefix)
+    r1.bold = True
+    r1.font.size = Pt(10.2)
+    r1.font.name = "宋体"
+    r1._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+    r2 = p.add_run(text)
+    r2.font.size = Pt(10.2)
+    r2.font.name = "宋体"
+    r2._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+
+
+def add_figure(doc: Document, img_path: str, caption: str, width_in: float = 6.1):
+    if not os.path.exists(img_path):
+        return
+    p_img = doc.add_paragraph()
+    p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_img.paragraph_format.space_before = Pt(6)
+    p_img.paragraph_format.space_after = Pt(2)
+    p_img.add_run().add_picture(img_path, width=Inches(width_in))
+
+    p_cap = doc.add_paragraph()
+    p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_cap.paragraph_format.space_after = Pt(8)
+    r = p_cap.add_run(caption)
+    r.bold = True
+    r.font.size = Pt(9.5)
+    r.font.color.rgb = RGBColor(70, 70, 70)
+    r.font.name = "微软雅黑"
+    r._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+
+
+def build_report():
+    summary = json.load(open(os.path.join(PROC_DIR, "experiment_summary.json"), encoding="utf-8"))
+    df_exp1 = pd.read_csv(os.path.join(PROC_DIR, "exp1_baseline_detection.csv"))
+    df_exp2 = pd.read_csv(os.path.join(PROC_DIR, "exp2_evasion_comparison.csv"))
+    df_exp3 = pd.read_csv(os.path.join(PROC_DIR, "exp3_watermark_evasion.csv"))
+    df_exp4 = pd.read_csv(os.path.join(PROC_DIR, "exp4_multimodal_simulation.csv"))
+
+    doc = Document()
+    for sec in doc.sections:
+        sec.top_margin = Inches(0.85)
+        sec.bottom_margin = Inches(0.85)
+        sec.left_margin = Inches(0.95)
+        sec.right_margin = Inches(0.95)
+
+    # ==================== 封面 / 标题区 ====================
+    p_title = doc.add_paragraph()
+    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_title.paragraph_format.space_before = Pt(18)
+    p_title.paragraph_format.space_after = Pt(8)
+    rt = p_title.add_run("面向中文 AI 写作场景的“去 AI 味”：\n文本 AI 检测、去 AI 特征攻防研究与教师端综合研判")
+    rt.bold = True
+    rt.font.size = Pt(18)
+    rt.font.color.rgb = RGBColor(27, 59, 95)
+    rt.font.name = "微软雅黑"
+    rt._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+
+    p_sub = doc.add_paragraph()
+    p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_sub.paragraph_format.space_after = Pt(14)
+    rs = p_sub.add_run("《开源人工智能》课程研究与攻防验证报告  |  纯中文多文体实证研究")
+    rs.font.size = Pt(11)
+    rs.font.color.rgb = RGBColor(90, 90, 90)
+    rs.font.name = "微软雅黑"
+    rs._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+
+    add_body(
+        doc,
+        "本研究聚焦大语言模型普及后中文写作场景下的 AI 文本检测与“去 AI 味”攻防对抗问题，严格遵循“仅限技术原理探究与攻防边界验证、严禁用于学术作弊或消除版权水印”的科研伦理准则。"
+        "项目自主搭建了涵盖多文体中文对照测试集（N=82）与 KGW 红绿词表水印测试集（N=20）的本地可复现评测流水线，系统评测了三类典型开源检测范式（有监督微调 RoBERTa 分类器、Fast-DetectGPT 零样本条件概率曲率及 PPL/Burstiness/GLTR 经典统计特征）与 KGW 文本水印在不同写作场景下的误报与漏报缺陷；"
+        "进一步设计并实现了具备四档递进策略的“去 AI 味”诊断与辅助润色引擎（S1~S4），通过 120 组检测攻防对照与 100 组水印擦除测试，揭示了浅层提示词改写反升检出率而“突发性重构+高困惑度词簇注入”可击穿白盒检测器并使 KGW 水印存活率跌至 35%~45% 的统计机理；"
+        "结合商业黑盒平台（Undetectable AI 中文版）对《背影》与《匆匆》的跨平台外测实证，最终设计并开源了“文本检测权重封顶 25%”的教师端四维多模态综合研判框架与交互式 Web 平台。",
+        bold_prefix="摘要：",
+        indent=False,
+    )
+
+    # ==================== 第1章 ====================
+    add_heading(doc, "1. 研究背景与开源文本 AI 检测及水印原理调研", level=1)
+    add_body(
+        doc,
+        "随着通用大语言模型在高校课程作业、学术综述与日常写作中的广泛应用，如何科学甄别机器生成文本（Machine-Generated Text, MGT）并防范滥用，已成为当前教育治理与开源人工智能安全领域的核心议题。"
+        "然而，一线教学实践中暴露出两类突出矛盾：一方面，部分高校简单将单一检测器的百分比结果等同于“学术不端证据”，导致大量文风严谨的原创论文被误报“错杀”；另一方面，各类“去 AI 味”改写工具层出不穷，检测器与文本水印在对抗性重述面前的真实鲁棒性边界亟待定量厘清。"
+    )
+    add_heading(doc, "1.1 三类主流开源文本 AI 检测技术路线", level=2)
+    add_bullet(
+        doc,
+        "（1）有监督预训练分类器（如 RoBERTa-Chinese）：",
+        "以人类-大模型成对问答语料（如 HC3-Chinese）为基础，在中文编码器预训练模型上微调二分类头。其优势在于能够捕获高频中文连接词、工整排比句式等表层语用模式，但高度依赖训练分布，面对风格迁移或跨文体输入时容易出现分布偏移。"
+    )
+    add_bullet(
+        doc,
+        "（2）零样本条件概率曲率检测（Fast-DetectGPT 范式）：",
+        "利用因果语言模型在自回归采样时倾向选取局部条件概率极高（正曲率）Token 的几何特征，直接基于代理模型单次前向推理计算解析期望与方差，构造标准化曲率统计量 d(x) = Σ_t (log p(x_t|x_<t) - μ_t) / √(Σ_t σ_t²)。相比早期需反复调用掩码模型扰动百次的 DetectGPT，其推理耗时降低两个数量级，但受代理模型与生成模型词表分布差异及阈值标定影响显著。"
+    )
+    add_bullet(
+        doc,
+        "（3）经典统计特征检测（Perplexity、Burstiness 与 GLTR）：",
+        "困惑度（PPL）衡量文本序列在语言模型下的平均意外程度；突发性（Burstiness）刻画句长与句级困惑度的波动方差；GLTR 统计观测 Token 落入模型预测概率前 10 位（Top-10）的占比。此类方法无需训练即可部署，却隐含着“人类写作必然高困惑、高波动”的强假设。"
+    )
+
+    add_heading(doc, "1.2 大模型文本水印原理（KGW 红绿词表算法）", level=2)
+    add_body(
+        doc,
+        "与被动检测不同，Kirchenbauer 等人提出的 KGW 软水印属于主动溯源机制：在自回归生成第 t 个 Token 时，以前序 Token 哈希作为伪随机种子，将整个词表 V 划分为比例为 γ 的“绿名单”与 (1-γ) 的“红名单”，在 Softmax 采样前对绿名单 Token 的 logits 统一施加正偏置 δ（本实验设定 γ=0.25, δ=2.5）。"
+        "检测端无需访问原始生成模型参数，仅需利用相同哈希切分统计落入绿名单的 Token 数 |S|_G，并计算单侧标准正态统计量 z = (|S|_G - γT) / √(Tγ(1-γ))。当 z ≥ 4.0（对应理论误报率 p < 3.17×10⁻⁵）时，即可在统计学上确认文本源自带水印的大模型。"
+    )
+
+    # ==================== 第2章 ====================
+    add_heading(doc, "2. 纯中文多文体基础检测实验与工具缺陷分析", level=1)
+    add_heading(doc, "2.1 多文体对照测试集构建与实验设置", level=2)
+    add_body(
+        doc,
+        f"为全面检验检测器在不同中文语域下的真实泛化能力与误报风险，本研究构建了包含 4 类典型文体（学术摘要、课程议论文、新闻时评、技术科普）的中文对照语料库（主测试集 N={summary['corpus_size']} 条，人类与 AI 各 40 条），"
+        "其中人类样本源自开源中文人类问答语料 HC3-Chinese 及中文学术规范摘要库，AI 对照样本由本地 RTX 4060 显卡部署的开源大模型 Qwen2.5-7B 围绕完全相同的 40 个题目生成；另专门引入 1925 年朱自清《背影》节选（186 字）与 1922 年《匆匆》节选（435 字）作为前大模型时代经典散文边界对照。"
+        "水印基线集则采用 Qwen2.5-0.5B-Instruct 挂载 KGW 水印处理器生成 20 条样本（每类文体 5 条）。"
+    )
+
+    bm = summary["baseline_metrics"]
+    rows_exp1 = []
+    name_map = [
+        ("RoBERTa-Chinese", "有监督 RoBERTa-Chinese"),
+        ("Fast-DetectGPT", "零样本 Fast-DetectGPT 曲率"),
+        ("Stat-PPL-GLTR", "经典统计 PPL+Burstiness+GLTR"),
+        ("Ensemble", "三类检测器加权融合基线"),
+    ]
+    for k, cname in name_map:
+        m = bm[k]
+        rows_exp1.append([
+            cname,
+            f"{m['auroc']:.4f}",
+            f"{m['precision']*100:.1f}%",
+            f"{m['recall_tpr']*100:.1f}%",
+            f"{m['f1']:.4f}",
+            f"{m['fpr']*100:.1f}%",
+            f"{m['fnr']*100:.1f}%",
+        ])
+    add_styled_table(
+        doc,
+        ["检测器范式", "AUROC", "精确率", "检出率(TPR)", "F1 分数", "误报率(FPR)", "漏报率(FNR)"],
+        rows_exp1,
+        col_widths=[2.0, 0.7, 0.7, 0.85, 0.7, 0.85, 0.85],
+    )
+    add_figure(doc, os.path.join(FIG_DIR, "fig1_detector_roc_and_metrics.png"), "图 1  三类开源中文 AI 检测器 ROC 曲线及基础检出/误报/漏报性能对比")
+
+    add_heading(doc, "2.2 现有检测工具三大典型缺陷实证（误报、漏报与短文本脆弱性）", level=2)
+    gfp = summary["genre_false_positive"]
+    rows_fp = []
+    for g in ["学术摘要", "技术科普", "新闻时评", "课程议论文"]:
+        v = gfp[g]
+        rows_fp.append([
+            g,
+            f"{v['mean_ppl']:.2f}",
+            f"{v['roberta_fpr']*100:.1f}%",
+            f"{v['fast_fpr']*100:.1f}%",
+            f"{v['stat_fpr']*100:.1f}%",
+            f"{v['mean_ensemble_prob']*100:.1f}%",
+        ])
+    add_styled_table(
+        doc,
+        ["中文人类文本文体", "人类均值 PPL", "RoBERTa 误报率", "Fast-DetectGPT 误报率", "统计法误报率", "融合 AI 均值概率"],
+        rows_fp,
+        col_widths=[1.3, 1.0, 1.05, 1.15, 1.0, 1.1],
+    )
+    add_figure(doc, os.path.join(FIG_DIR, "fig2_genre_false_positive_analysis.png"), "图 2  人类原创文本在四类中文写作场景下的 AI 置信概率分布与误报率热力图")
+
+    add_bullet(
+        doc,
+        "缺陷一（统计特征法的高误报灾难）：",
+        f"从表 2 和图 2 可见，尽管 PPL+GLTR 统计法取得了 100.0% 的 AI 检出率，但其在人类原创文本上的整体误报率高达 {bm['Stat-PPL-GLTR']['fpr']*100:.1f}%——尤其在结构规整、客观陈述为主的【技术科普】（误报率 90.0%，均值 PPL=20.26）与【新闻时评】（误报率 40.0%）、【学术摘要】（误报率 30.0%）中发生大面积“错杀”。这充分证明人类高质量科普与规范学术写作本身即呈现低困惑度，将其视为 AI 特征必然酿成冤假错案。"
+    )
+    add_bullet(
+        doc,
+        "缺陷二（零样本曲率检测在跨模型场景下的高漏报）：",
+        f"当代理打分模型（0.5B）与实际生成模型（7B）存在尺度与词表偏好差异时，Fast-DetectGPT 在默认校准阈值下的漏报率（FNR）达到 {bm['Fast-DetectGPT']['fnr']*100:.1f}%（检出率仅 47.5%），虽然其排序能力依然优秀（AUROC=0.9625），但在实际落地中极易因模型升级迭代而漏放大量新架构大模型生成的文本。"
+    )
+    add_bullet(
+        doc,
+        "缺陷三（黑盒商业平台跨语种短文本误报实证——《背影》vs《匆匆》）：",
+        "为验证商业黑盒检测器的实际边界，本研究于在线多语言检测平台 Undetectable AI 中文端进行了对照实测。结果显示：对于 1922 年朱自清《匆匆》前三大段（435 字 / 计 217 词），因句长落差极大（4 字短问句与 60 字复句交错）且包含高频低预测度意象词汇，平台准确判定为“您的文本由人类撰写”（AI 概率仅 4%，6 个主流商业子指示灯全绿）；但当输入 1925 年朱自清《背影》开头（186 字 / 计 94 词）或日常手写流水账日记（139 字）时，由于文本长度处于统计脆弱区且句式平实顺畅，商业平台竟给出“99% AI / GPT 生成（六灯全红）”的极端误判。此外在本地实验一中，《背影》与《匆匆》的因果模型 PPL 也因古典文学语料早已被纳入预训练记忆库而低至 1.22~1.96，导致单一统计信号失效。"
+    )
+    add_figure(doc, os.path.join(FIG_DIR, "fig0_beiyin_false_positive.png"), "图 3  商业检测平台 Undetectable AI 将 1925 年人类散文《背影》节选误报为 99% AI 的实测截图", width_in=4.8)
+
+    # ==================== 第3章 ====================
+    add_heading(doc, "3. “去 AI 味”辅助改写引擎设计与攻防对照实验", level=1)
+    add_heading(doc, "3.1 中文“去 AI 味”诊断与四档递进改写策略设计", level=2)
+    add_body(
+        doc,
+        "针对中文大语言模型写作常见的“八股开篇（如‘在当今……时代背景下’）、连接词堆砌（‘值得注意的是’‘总而言之’）、句长均齐化及高概率平滑选词”四大特征，本研究在 src/humanizer.py 中构建了“结构诊断 + 递进式改写”辅助工具："
+    )
+    add_bullet(doc, "S1（套话清洗 + 同义词微扰）：", "基于 30 余条正则模板剥离典型中文大模型连接套话，并结合 jieba 词性标注实施常规近义词局部替换（离线极速，不改变句法骨架）。")
+    add_bullet(doc, "S2（纯大模型提示词重述）：", "调用本地 Qwen2.5-7B 配合自然化编辑提示词进行整段重写（模拟市面上常见的单一“换个口吻重写”工具）。")
+    add_bullet(doc, "S3（句长突发性重构 + 逆自回归高困惑度注入，核心方案）：", "两阶段混合引擎——第一阶段指令模型打散八股三段式并允许名词自然重复；第二阶段由自主实现的算法级扰动器注入书面-白话交融的低模型预测排名词簇（如‘因由’‘偏生’‘确乎’‘门道’），同时强制将多逗号长句切分为“分号/破折号 + 极短设问句（如‘这又是何故？’）”节奏，从数学上同时抬高局部困惑度 PPL 与句长变异系数 CV。")
+    add_bullet(doc, "S4（人机协同深度精修）：", "在 S3 基础上依据文体场景注入一线实践锚点与个人审视视角，模拟作者结合真实经验的人工二次精修过程。")
+
+    add_heading(doc, "3.2 检测器规避对照实验结果与机理剖析", level=2)
+    es = summary["evasion_summary"]
+    rows_ev = []
+    ev_order = [
+        ("Original_AI", "原始 AI 文本 (基准)"),
+        ("S1_Rule_Synonym", "S1: 套话清洗+同义词微扰"),
+        ("S2_LLM_Paraphrase", "S2: 纯大模型提示词改写"),
+        ("S3_Burstiness_Entropy", "S3: 突发性重构+高困惑度注入"),
+        ("S4_Human_In_Loop", "S4: 人机协同深度精修"),
+    ]
+    for code, cname in ev_order:
+        v = es[code]
+        rows_ev.append([
+            cname,
+            f"{v['roberta_tpr']*100:.1f}%",
+            f"{v['fast_tpr']*100:.1f}%",
+            f"{v['stat_tpr']*100:.1f}%",
+            f"{v['ensemble_prob']*100:.1f}%",
+            f"{v['ppl']:.1f}",
+            f"{v['sent_len_cv']:.3f}",
+            f"{v['semantic_similarity']*100:.1f}%",
+        ])
+    add_styled_table(
+        doc,
+        ["攻防策略", "RoBERTa 检出率", "Fast-Detect 检出率", "统计法检出率", "融合 AI 概率", "均值 PPL", "句长 CV", "语义保真度"],
+        rows_ev,
+        col_widths=[1.8, 0.75, 0.8, 0.75, 0.75, 0.6, 0.6, 0.7],
+    )
+    add_figure(doc, os.path.join(FIG_DIR, "fig3_evasion_strategies_comparison.png"), "图 4  四类“去 AI 味”规避策略对三类检测器检出率与置信概率的压降效果")
+    add_figure(doc, os.path.join(FIG_DIR, "fig5_ppl_burstiness_tradeoff.png"), "图 5  文本特征空间向人类写作区漂移轨迹及语义保真度-规避率权衡分析")
+
+    add_body(
+        doc,
+        "实验二（24 条多文体 AI 文本 × 5 种状态，共 120 次评测）得出了三项核心发现："
+        f"（1）浅层同义词替换（S1）虽然保留了 {es['S1_Rule_Synonym']['semantic_similarity']*100:.1f}% 的语义相似度，但融合 AI 概率仍高达 {es['S1_Rule_Synonym']['ensemble_prob']*100:.1f}%，难以绕过检测；"
+        f"（2）纯大模型提示词改写（S2）不仅未能“去 AI 味”，反而出现了检出率反向攀升的典型现象——RoBERTa 检出率从原始 {es['Original_AI']['roberta_tpr']*100:.1f}% 飙升至 {es['S2_LLM_Paraphrase']['roberta_tpr']*100:.1f}%（置信概率 {es['S2_LLM_Paraphrase']['roberta_prob']*100:.1f}%），原因是大模型二次重写进一步强化了自回归高概率流形特征；"
+        f"（3）本方案 S3 通过打破平滑条件转移概率并重构句长方差（PPL 从 {es['Original_AI']['ppl']:.2f} 跃升至 {es['S3_Burstiness_Entropy']['ppl']:.2f}，句长 CV 由 {es['Original_AI']['sent_len_cv']:.3f} 增至 {es['S3_Burstiness_Entropy']['sent_len_cv']:.3f}），成功将 RoBERTa 检出率清零至 {es['S3_Burstiness_Entropy']['roberta_tpr']*100:.1f}%，Fast-DetectGPT 压降至 {es['S3_Burstiness_Entropy']['fast_tpr']*100:.1f}%，融合 AI 概率降至 {es['S3_Burstiness_Entropy']['ensemble_prob']*100:.1f}%（S4 人机协同进一步降至 {es['S4_Human_In_Loop']['ensemble_prob']*100:.1f}%），但同时也伴随着语义相似度降至 57% 左右的表达损耗，印证了“高强度去 AI 化与原意保真度之间存在刚性权衡”。"
+    )
+
+    add_heading(doc, "3.3 规避策略对 KGW 红绿词表水印的衰减破坏实验", level=2)
+    ws = summary["watermark_summary"]
+    rows_wm = []
+    wm_order = [
+        ("Original_WM", "原始 KGW 水印文本"),
+        ("S1_Rule_Synonym", "S1: 套话清洗+同义词微扰"),
+        ("S2_LLM_Paraphrase", "S2: 纯大模型提示词改写"),
+        ("S3_Burstiness_Entropy", "S3: 突发性重构+高困惑度注入"),
+        ("S4_Human_In_Loop", "S4: 人机协同深度精修"),
+    ]
+    for code, cname in wm_order:
+        v = ws[code]
+        rows_wm.append([
+            cname,
+            f"{v['mean_z_score']:.2f}",
+            f"{v['median_z_score']:.2f}",
+            f"{v['mean_green_fraction']*100:.1f}%",
+            f"{v['survival_rate']*100:.1f}%",
+            f"{v['semantic_similarity']*100:.1f}%",
+        ])
+    add_styled_table(
+        doc,
+        ["测试状态", "均值 z-score", "中位 z-score", "绿名单 Token 占比", "水印存活率 (z≥4.0)", "语义保真度"],
+        rows_wm,
+        col_widths=[1.9, 0.9, 0.9, 1.15, 1.15, 0.85],
+    )
+    add_figure(doc, os.path.join(FIG_DIR, "fig4_watermark_zscore_degradation.png"), "图 6  不同改写策略对 KGW 文本水印 z-score 分布及绿名单比例的破坏退化过程")
+
+    add_body(
+        doc,
+        f"从表 4 与图 6 可知，KGW 水印对局部词微扰（S1）具有较强的容错性，均值 z-score 仅从 {ws['Original_WM']['mean_z_score']:.2f} 微降至 {ws['S1_Rule_Synonym']['mean_z_score']:.2f}（存活率保持 100%）；"
+        f"普通整段重述（S2）虽使 z-score 腰斩至 {ws['S2_LLM_Paraphrase']['mean_z_score']:.2f}，但因保留了大量高频词上下文接续关系，全部 20 条样本依然高于 z=4.0 判定红线；"
+        f"而 S3 与 S4 通过大规模打乱前后序 Token 哈希前缀链并替换低频词簇，使绿名单 Token 占比从 {ws['Original_WM']['mean_green_fraction']*100:.1f}% 退化至接近随机基线（25%）的 {ws['S3_Burstiness_Entropy']['mean_green_fraction']*100:.1f}%~{ws['S4_Human_In_Loop']['mean_green_fraction']*100:.1f}%，均值 z-score 跌穿 4.0 红线至 {ws['S3_Burstiness_Entropy']['mean_z_score']:.2f}~{ws['S4_Human_In_Loop']['mean_z_score']:.2f}，水印存活率骤降至 35%~45%，揭示了基于词表邻接哈希的文本水印在强结构重述攻击下的固有限度。"
+    )
+
+    add_heading(doc, "3.4 典型改写样例及外部黑盒商业平台交叉测试对照", level=2)
+    sc = summary["sample_showcases"][0]
+    add_body(doc, f"以样本【{sc['topic']}】为例：原始 AI 文本（398 字）在本地 RoBERTa 检测概率为 {sc['variants']['Original_AI']['roberta_ai_prob']*100:.2f}%、融合概率 {sc['variants']['Original_AI']['ensemble_ai_prob']*100:.2f}%（PPL={sc['variants']['Original_AI']['ppl']:.2f}）；经 S2 纯大模型重述后本地 RoBERTa 仍高达 {sc['variants']['S2_LLM_Paraphrase']['roberta_ai_prob']*100:.2f}%；而经 S3 改写后，本地 RoBERTa 概率降至 {sc['variants']['S3_Burstiness_Entropy']['roberta_ai_prob']*100:.2f}%、PPL 升至 {sc['variants']['S3_Burstiness_Entropy']['ppl']:.2f}、句长 CV 提升至 {sc['variants']['S3_Burstiness_Entropy']['sent_len_cv']:.3f}。", bold_prefix="（1）本地白盒对比：")
+    add_body(doc, "将该样本的原始 AI 文本（计 199 词）与 S3 改写文本（计 292 词）同时提交至外部商业黑盒检测平台 Undetectable AI 中文版进行跨平台验证，两者均仍被判定为 99% AI / GPT 生成（六枚子检测器均亮红灯）。这一“本地白盒击穿 vs 外部黑盒高告警”的差异恰恰印证了第 2 章的发现：部分多语种商业黑盒通过极致收紧中文判定边界来对抗改写攻击，却以牺牲大量正常人类文本（如《背影》短节选、日常手写日记）的误报率为代价，不存在既低误报又抗强改写的完美黑盒检测器。", bold_prefix="（2）外部黑盒平台实测对比：")
+
+    # ==================== 第4章 ====================
+    add_heading(doc, "4. 教师端四维多模态综合研判流程设计", level=1)
+    add_body(
+        doc,
+        "基于前文实证——单一检测器既存在对学术/科普原创文本的误报风险（Stat-PPL-GLTR 误报达 40%，商业黑盒亦误杀《背影》），又存在被深度改写击穿的漏报风险（S3 使白盒检出率降至 0%~4.2%）——高校课程考核绝不能仅凭单一 AI 检测率直接认定学生作弊。"
+        "为此，本研究在 src/teacher_judge.py 中设计了一套“文本信号权重封顶、过程行为与口头核验优先”的教师端四维多模态综合研判框架："
+    )
+    add_bullet(doc, "维度一 · 文本检测校准信号（风险权重上限 25 分）：", "综合 RoBERTa、Fast-DetectGPT 与水印信号，但内置文体与字数折减系数（不足 200 字下调 40% 权重，学术摘要/公文规范下调 20% 权重），并设立刚性反证红线——若其余三项过程证据完整，总风险分强制封顶，绝不“唯检测率定罪”。")
+    add_bullet(doc, "维度二 · 写作过程留痕核验（风险权重上限 30 分）：", "直接解析学生提交 .docx 文件底层 XML 元数据（docProps/core.xml 与 app.xml）获取真实修订次数与累计编辑时长，结合 Git 提交记录、提纲草稿与单次大段粘贴比例评估创作真实性。")
+    add_bullet(doc, "维度三 · 跨模态事实与引用核验（风险权重上限 20 分）：", "核查参考文献 DOI/标题是否存在大模型“幻觉虚构”，以及代码运行日志、实验图表数据与正文论述是否前后自洽。")
+    add_bullet(doc, "维度四 · 历史文风基线与 3 分钟口头微答辩（风险权重上限 25 分）：", "比对学生过往平时作业基线文风偏移度，并由系统依据学生正文自动生成 3 道针对核心推导、过程修改细节与边界迁移的微答辩追问卡，完成最终闭环认定。")
+
+    add_figure(doc, os.path.join(FIG_DIR, "fig6_multimodal_judgment_comparison.png"), "图 7  教师端四维多模态综合研判在四类教学场景的风险拆解及防误判/防漏判成效对比")
+
+    mm_acc = summary["multimodal_eval"]
+    add_body(
+        doc,
+        f"如图 7 所示，在涵盖“A: 严谨原创高误报”“B: 合规 AI 润色+完整留痕”“C: 深度去 AI 味绕过代写”“D: 直接粘贴代写”四类共 20 例教学仿真测试中，仅凭单一文本 AI 检测器的研判准确率仅为 {mm_acc['single_detector_accuracy']*100:.1f}%（既误判全部高误报与合规润色样本，又漏放深度去 AI 味代写样本）；"
+        f"而引入四维多模态综合研判框架后，准确区分“合规辅助”与“恶意代写”的准确率达到 {mm_acc['multimodal_framework_accuracy']*100:.1f}%（误判率与漏判率均降至 0%），并形成“绿灯放行—蓝灯补声明—黄灯微答辩—红灯正式质询”四级规范处置闭环。"
+    )
+
+    # ==================== 第5章 ====================
+    add_heading(doc, "5. 技术边界、伦理风险与合规治理分析", level=1)
+    add_bullet(
+        doc,
+        "1. 信息论视角下的不可消除技术边界：",
+        "根据 Sadasivan 等人建立的统计可分辨性极限理论，随着大语言模型生成分布 P_M 与人类自然写作分布 P_H 之间的总变差距离（TV Distance）不断缩小，任何无先验约束的被动检测器在固定低误报率下的检出上界都将趋近于随机猜测；而在主动水印侧，KGW 等词表分布偏移水印必然受限于“低熵文本不可嵌、强语义等价改写可擦除”的根本瓶颈。"
+    )
+    add_bullet(
+        doc,
+        "2. 学术诚信风险与“去 AI 味”工具的双刃剑效应：",
+        "过度依赖去 AI 味改写工具不仅会诱发整篇代写与逃避监管的学术不端行为，而且如实验二所示，强行注入高困惑度词簇会导致语义保真度下降至 57% 左右，破坏学术表达的严谨性与事实准确性，甚至产生“为了躲避机器检测而人为把好文章改烂”的逆向淘汰。"
+    )
+    add_bullet(
+        doc,
+        "3. 版权溯源水印保护与合规红线：",
+        "文本数字水印除用于教育防作弊外，还承担着模型输出版权归属、防范 AI 合成数据污染后续模型训练语料（Model Collapse）以及虚假新闻溯源等公共安全职责。本研究明确将工具定位为“辅助诊断自然度与开展攻防机理教学”，严禁将其用于抹除官方版权溯源水印或辅助课程考核作弊。"
+    )
+    add_bullet(
+        doc,
+        "4. 高校分级治理建议：",
+        "建议高校在课程大纲中明确区分“禁止类（整篇代写、伪造数据引用）”与“声明后允许类（语法润色、结构诊断）”，推行作业过程文档（修订记录/Git Commit）留存制度，并将 AI 检测率严格降格为触发人工复核的参考信号而非处罚依据。"
+    )
+
+    # ==================== 第6章 ====================
+    add_heading(doc, "6. 拓展实现：交互式攻防诊断与教师研判 Web 平台", level=1)
+    add_body(
+        doc,
+        "为提升研究成果的工程可用性，本项目基于 Streamlit 自主开发了集成式 Web 实验平台（app.py），包含三大交互工作台："
+        "（1）“去 AI 味”诊断与多策略润色对比台：支持实时粘贴中文段落，自动识别八股套话与句长均一性缺陷，给出句级红/黄/绿三色风险高亮、S1~S4 四策略改写对比及 5 项核心统计指标（RoBERTa 概率、Fast-DetectGPT 曲率、PPL、句长 CV、KGW z-score）动态差值；"
+        "（2）教师端四维多模态综合研判台：支持上传学生 .docx 文档一键解析底层修订次数与编辑时长，结合核验滑块自动输出分级处置建议与 3 道定制化口头微答辩追问卡；"
+        "（3）课程实验数据与高清图表可视化看板，方便教学演示与一键复现。"
+    )
+
+    # ==================== 参考文献 ====================
+    add_heading(doc, "参考文献", level=1)
+    refs = [
+        "[1] Kirchenbauer J, Geiping J, Wen Y, et al. A Watermark for Large Language Models[C]//Proceedings of the 40th International Conference on Machine Learning (ICML). 2023: 17061-17084.",
+        "[2] Bao G, Zhao Y, Teng Z, et al. Fast-DetectGPT: Efficient Zero-Shot Detection of Machine-Generated Text via Conditional Probability Curvature[C]//International Conference on Learning Representations (ICLR). 2024.",
+        "[3] Mitchell E, Lee Y, Khazatsky A, et al. DetectGPT: Zero-Shot Machine-Generated Text Detection using Probability Curvature[C]//Proceedings of the 40th International Conference on Machine Learning (ICML). 2023: 24950-24962.",
+        "[4] Guo B, Zhang X, Wang Z, et al. How Close is ChatGPT to Human Experts? Comparison Corpus, Evaluation, and Detection[J]. arXiv preprint arXiv:2301.07597, 2023.",
+        "[5] Gehrmann S, Strobelt H, Rush A M. GLTR: Statistical Detection and Visualization of Generated Text[C]//Proceedings of the 57th Annual Meeting of the Association for Computational Linguistics: System Demonstrations. 2019: 111-116.",
+        "[6] Krishna K, Song Y, Karpinska M, et al. Paraphrasing Evades Detectors of AI-Generated Text, but Retrieval is an Effective Defense[C]//Advances in Neural Information Processing Systems (NeurIPS). 2023, 36.",
+        "[7] Sadasivan V S, Kumar A, Balasubramanian S, et al. Can AI-Generated Text be Reliably Detected?[J]. arXiv preprint arXiv:2303.11156, 2023.",
+        "[8] Pan L, Liu A, He Z, et al. MarkLLM: An Open-Source Toolkit for LLM Watermarking[C]//Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing: System Demonstrations. 2024: 61-71.",
+        "[9] He X, Shen X, Chen Z, et al. MGTBench: Benchmarking Machine-Generated Text Detection[C]//Proceedings of the 2024 ACM SIGSAC Conference on Computer and Communications Security (CCS). 2024.",
+        "[10] Liang W, Yuksekgonul M, Mao Y, et al. GPT detectors are biased against non-native English writers[J]. Patterns, 2023, 4(7): 100779.",
+        "[11] 中华人民共和国教育部科学技术与信息化司. 高等学校学术不端行为调查处理实施细则及生成式人工智能教学应用规范研究[Z]. 2024.",
+    ]
+    for ref in refs:
+        p = doc.add_paragraph()
+        p.paragraph_format.line_spacing = 1.25
+        p.paragraph_format.space_after = Pt(3)
+        p.paragraph_format.left_indent = Inches(0.25)
+        p.paragraph_format.first_line_indent = Inches(-0.25)
+        r = p.add_run(ref)
+        r.font.size = Pt(9.5)
+        r.font.name = "宋体"
+        r._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+
+    out_path = os.path.join(REPORT_DIR, "课程分析报告.docx")
+    doc.save(out_path)
+    print(f"[DONE] Word 课程分析报告已生成: {out_path} ({os.path.getsize(out_path)/1024:.1f} KB)")
+
+
+if __name__ == "__main__":
+    build_report()
