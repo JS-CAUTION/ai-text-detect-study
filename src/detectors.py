@@ -27,6 +27,20 @@ CAUSAL_LOCAL_DIR = os.path.join(MODEL_CACHE, "qwen25_05b")
 CAUSAL_MODEL_ID = CAUSAL_LOCAL_DIR if os.path.exists(os.path.join(CAUSAL_LOCAL_DIR, "model.safetensors")) else "Qwen/Qwen2.5-0.5B-Instruct"
 
 
+def is_heading_or_meta_line(line: str) -> bool:
+    """识别 Markdown 标题、摘要/关键词标签及短小节标题行，避免送入 AI 正文改写或误检。"""
+    s = line.strip()
+    if not s:
+        return True
+    if re.match(r"^#{1,6}\s+", s):
+        return True
+    if re.match(r"^\*{0,2}(摘要|关键词|引言|结论|参考文献|Abstract|Keywords)[:：\s\*]*", s, re.I) and len(s) <= 80:
+        return True
+    if len(s) <= 42 and not re.search(r"[。！？；]$", s):
+        return True
+    return False
+
+
 def split_chinese_sentences(text: str) -> list[str]:
     parts = re.split(r"(?<=[。！？；…\n])", text.strip())
     sents = [p.strip() for p in parts if len(p.strip()) >= 3]
@@ -140,6 +154,89 @@ class OpenSourceDetectorSuite:
             for s, p in zip(batch, probs):
                 results.append({"sentence": s, "ai_prob": round(float(p), 4)})
         return results
+
+    def score_sentences_fused(self, text: str) -> list[dict]:
+        """
+        融合句级风险高亮：结合 RoBERTa 概率与因果语言模型单句统计特征（PPL / GLTR Top-10 / 曲率），
+        解决仅靠 2023 年问答微调 RoBERTa 对现代 AI 学术论文长句严重漏报的问题；
+        同时对标题/关键词行标记 is_heading=True（灰底保留，不参与正文判定）。
+        """
+        raw_lines = [ln.strip() for ln in re.split(r"\n+", text.strip()) if ln.strip()]
+        if not raw_lines:
+            return []
+
+        items = []
+        body_indices = []
+        body_sents = []
+        for ln in raw_lines:
+            if is_heading_or_meta_line(ln):
+                items.append({
+                    "sentence": ln,
+                    "ai_prob": 0.0,
+                    "roberta_prob": 0.0,
+                    "ppl": 0.0,
+                    "is_heading": True,
+                })
+            else:
+                for s in split_chinese_sentences(ln):
+                    body_indices.append(len(items))
+                    body_sents.append(s)
+                    items.append({
+                        "sentence": s,
+                        "ai_prob": 0.0,
+                        "roberta_prob": 0.0,
+                        "ppl": 0.0,
+                        "is_heading": False,
+                    })
+
+        if not body_sents:
+            return items
+
+        # 1. 批量计算 RoBERTa 句级概率
+        rob_probs = []
+        for i in range(0, len(body_sents), 32):
+            batch = body_sents[i : i + 32]
+            inputs = self.sup_tokenizer(
+                batch, return_tensors="pt", truncation=True, max_length=256, padding=True
+            ).to(self.device)
+            with torch.no_grad():
+                logits = self.sup_model(**inputs).logits
+                probs = F.softmax(logits, dim=-1)[:, self.ai_label_idx].cpu().tolist()
+            rob_probs.extend(probs)
+
+        # 2. 单句因果语言模型统计特征（PPL + GLTR Top-10 + 局部曲率）
+        for idx_pos, s, rp in zip(body_indices, body_sents, rob_probs):
+            s_ids = self.lm_tokenizer(s, return_tensors="pt", truncation=True, max_length=256).to(self.device)["input_ids"]
+            if s_ids.shape[1] >= 6:
+                with torch.no_grad():
+                    s_logits = self.lm_model(input_ids=s_ids).logits[0, :-1, :]
+                    s_labels = s_ids[0, 1:]
+                    s_lp = F.log_softmax(s_logits, dim=-1)
+                    s_p = torch.exp(s_lp)
+                    s_tlp = s_lp.gather(-1, s_labels.unsqueeze(-1)).squeeze(-1)
+
+                    ppl = float(math.exp(min(-s_tlp.mean().item(), 10.0)))
+                    exp_lp = (s_p * s_lp).sum(dim=-1)
+                    var_lp = (s_p * (s_lp - exp_lp.unsqueeze(-1)) ** 2).sum(dim=-1)
+                    curv = float((s_tlp - exp_lp).sum().item() / math.sqrt(max(var_lp.sum().item(), 1e-8)))
+
+                    tgt = s_logits.gather(-1, s_labels.unsqueeze(-1))
+                    ranks = (s_logits > tgt).sum(dim=-1) + 1
+                    gltr10 = float((ranks <= 10).float().mean().item())
+
+                ppl_prob = 1.0 / (1.0 + math.exp((ppl - 26.0) / 7.5))
+                curv_prob = 1.0 / (1.0 + math.exp(-(curv - 1.2) * 1.15))
+                stat_prob = 0.45 * ppl_prob + 0.35 * gltr10 + 0.20 * curv_prob
+                fused = max(0.35 * float(rp) + 0.65 * stat_prob, 0.72 * float(rp))
+            else:
+                ppl = 30.0
+                fused = float(rp)
+
+            items[idx_pos]["roberta_prob"] = round(float(rp), 4)
+            items[idx_pos]["ppl"] = round(ppl, 1)
+            items[idx_pos]["ai_prob"] = round(min(max(fused, 0.0), 1.0), 4)
+
+        return items
 
     def score_causal_metrics(self, text: str) -> dict:
         """

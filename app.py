@@ -42,8 +42,16 @@ def load_detector_suite():
 def render_highlighted_sentences(sent_scores: list[dict]) -> str:
     blocks = []
     for item in sent_scores:
-        p = item["ai_prob"]
         txt = html.escape(item["sentence"])
+        if item.get("is_heading"):
+            blocks.append(
+                f'<div style="background:#F3F4F6; border-left:3px solid #9CA3AF; color:#374151; '
+                f'padding:3px 8px; margin:6px 0 4px 0; border-radius:4px; font-weight:600;">{txt}</div>'
+            )
+            continue
+        p = item["ai_prob"]
+        rp = item.get("roberta_prob", p)
+        ppl = item.get("ppl", 0.0)
         if p >= 0.65:
             bg, bd = "#FEE2E2", "#EF4444"
         elif p >= 0.40:
@@ -51,7 +59,8 @@ def render_highlighted_sentences(sent_scores: list[dict]) -> str:
         else:
             bg, bd = "#DCFCE7", "#22C55E"
         blocks.append(
-            f'<span title="句级 AI 概率: {p*100:.1f}%" style="background:{bg}; border-bottom:2px solid {bd}; '
+            f'<span title="句级融合 AI 概率: {p*100:.1f}% (RoBERTa={rp*100:.1f}%, 句PPL={ppl})" '
+            f'style="background:{bg}; border-bottom:2px solid {bd}; '
             f'padding:2px 4px; margin:2px; border-radius:4px; line-height:1.9; display:inline;">{txt}</span>'
         )
     return "<div style='font-size:15px;'>" + " ".join(blocks) + "</div>"
@@ -106,14 +115,14 @@ with tab1:
             ],
             index=2,
         )
-        genre_opt = st.selectbox("所属写作场景：", ["课程议论文", "学术摘要", "新闻时评", "技术科普"])
+        genre_opt = st.selectbox("所属写作场景：", ["学术论文 / 综述", "课程议论文", "学术摘要", "新闻时评", "技术科普"])
         run_btn = st.button("运行检测诊断与改写对比", type="primary", use_container_width=True)
 
     if run_btn and src_text.strip():
         suite = load_detector_suite()
         prog_bar = st.progress(0, text="正在对原文执行全篇无截断检测与特征诊断...")
         orig_metrics = suite.evaluate_all(src_text)
-        orig_sents = suite.score_roberta_sentences(src_text)
+        orig_sents = suite.score_sentences_fused(src_text)
         orig_diag = diagnose_ai_tells(src_text)
 
         def on_rewrite_progress(done: int, total: int):
@@ -126,25 +135,26 @@ with tab1:
         elif strategy.startswith("S2"):
             rewritten = rewrite_s2_llm_paraphrase(src_text, progress_cb=on_rewrite_progress)
         elif strategy.startswith("S3"):
-            rewritten = rewrite_s3_burstiness_entropy(src_text, progress_cb=on_rewrite_progress)
+            rewritten = rewrite_s3_burstiness_entropy(src_text, progress_cb=on_rewrite_progress, genre=genre_opt)
         else:
             rewritten = rewrite_s4_human_in_loop(src_text, genre=genre_opt, progress_cb=on_rewrite_progress)
 
         prog_bar.progress(85, text="正在对改写全文执行全篇复检与句级高亮...")
         new_metrics = suite.evaluate_all(rewritten)
-        new_sents = suite.score_roberta_sentences(rewritten)
+        new_sents = suite.score_sentences_fused(rewritten)
         prog_bar.progress(100, text="全篇检测与改写对比完成！")
 
         c1, c2, c3, c4, c5 = st.columns(5)
-        c1.metric("RoBERTa AI概率", f"{new_metrics['roberta_ai_prob']*100:.1f}%", f"{(new_metrics['roberta_ai_prob']-orig_metrics['roberta_ai_prob'])*100:+.1f}%", delta_color="inverse")
-        c2.metric("Fast-DetectGPT 曲率", f"{new_metrics['fast_detectgpt_curvature']:.2f}", f"{new_metrics['fast_detectgpt_curvature']-orig_metrics['fast_detectgpt_curvature']:+.2f}", delta_color="inverse")
-        c3.metric("困惑度 (PPL)", f"{new_metrics['ppl']:.1f}", f"{new_metrics['ppl']-orig_metrics['ppl']:+.1f}")
-        c4.metric("句长突发性 (CV)", f"{new_metrics['sent_len_cv']:.2f}", f"{new_metrics['sent_len_cv']-orig_metrics['sent_len_cv']:+.2f}")
-        c5.metric("KGW 水印 z-score", f"{new_metrics['watermark_z_score']:.2f}", f"{new_metrics['watermark_z_score']-orig_metrics['watermark_z_score']:+.2f}", delta_color="inverse")
+        c1.metric("综合 AI 概率", f"{new_metrics['ensemble_ai_prob']*100:.1f}%", f"{(new_metrics['ensemble_ai_prob']-orig_metrics['ensemble_ai_prob'])*100:+.1f}%", delta_color="inverse")
+        c2.metric("RoBERTa AI概率", f"{new_metrics['roberta_ai_prob']*100:.1f}%", f"{(new_metrics['roberta_ai_prob']-orig_metrics['roberta_ai_prob'])*100:+.1f}%", delta_color="inverse")
+        c3.metric("Fast-DetectGPT 曲率", f"{new_metrics['fast_detectgpt_curvature']:.2f}", f"{new_metrics['fast_detectgpt_curvature']-orig_metrics['fast_detectgpt_curvature']:+.2f}", delta_color="inverse")
+        c4.metric("困惑度 (PPL)", f"{new_metrics['ppl']:.1f}", f"{new_metrics['ppl']-orig_metrics['ppl']:+.1f}")
+        c5.metric("句长突发性 (CV)", f"{new_metrics['sent_len_cv']:.2f}", f"{new_metrics['sent_len_cv']-orig_metrics['sent_len_cv']:+.2f}")
 
+        st.caption("颜色图例：🔴 红底 = 该句融合 AI 疑似度高（≥65%）｜ 🟡 黄底 = 疑似边界（40%~65%）｜ 🟢 绿底 = 表达自然（<40%）｜ ⬜ 灰底 = 标题/关键词行（原样保留）。鼠标悬停可看单句概率与困惑度。")
         left_col, right_col = st.columns(2)
         with left_col:
-            st.markdown("#### 原文句级 AI 风险高亮（红=高疑似 / 黄=边界 / 绿=自然）")
+            st.markdown("#### 原文句级 AI 风险高亮")
             st.markdown(render_highlighted_sentences(orig_sents), unsafe_allow_html=True)
             st.markdown("**自动识别出的“AI 味”结构诊断：**")
             if orig_diag["issues"]:
