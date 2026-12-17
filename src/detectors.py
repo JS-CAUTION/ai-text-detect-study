@@ -28,9 +28,39 @@ CAUSAL_MODEL_ID = CAUSAL_LOCAL_DIR if os.path.exists(os.path.join(CAUSAL_LOCAL_D
 
 
 def split_chinese_sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[。！？；…])", text.strip())
+    parts = re.split(r"(?<=[。！？；…\n])", text.strip())
     sents = [p.strip() for p in parts if len(p.strip()) >= 3]
     return sents if sents else [text.strip()]
+
+
+def split_text_chunks(text: str, max_chars: int = 450) -> list[str]:
+    """将长文本按自然段与句末标点切分为不超过 max_chars 的语义完整切片，避免编码器 512-token 截断。"""
+    paragraphs = [p.strip() for p in re.split(r"\n+", text.strip()) if p.strip()]
+    if not paragraphs:
+        return []
+    chunks, buf = [], ""
+    for para in paragraphs:
+        if len(para) <= max_chars:
+            if len(buf) + len(para) + 1 <= max_chars:
+                buf = f"{buf}\n{para}".strip() if buf else para
+            else:
+                if buf:
+                    chunks.append(buf)
+                buf = para
+        else:
+            if buf:
+                chunks.append(buf)
+                buf = ""
+            for s in split_chinese_sentences(para):
+                if len(buf) + len(s) <= max_chars:
+                    buf = f"{buf}{s}" if buf else s
+                else:
+                    if buf:
+                        chunks.append(buf)
+                    buf = s[:max_chars]
+    if buf:
+        chunks.append(buf)
+    return chunks
 
 
 class OpenSourceDetectorSuite:
@@ -76,38 +106,53 @@ class OpenSourceDetectorSuite:
     def score_roberta(self, text: str) -> float:
         if not text or not text.strip():
             return 0.0
-        inputs = self.sup_tokenizer(
-            text, return_tensors="pt", truncation=True, max_length=512, padding=True
-        ).to(self.device)
-        with torch.no_grad():
-            logits = self.sup_model(**inputs).logits
-            probs = F.softmax(logits, dim=-1)[0]
-        return float(probs[self.ai_label_idx].item())
+        chunks = split_text_chunks(text, max_chars=450)
+        if not chunks:
+            return 0.0
+        all_probs, weights = [], []
+        batch_size = 16
+        for i in range(0, len(chunks), batch_size):
+            batch = chunks[i : i + batch_size]
+            inputs = self.sup_tokenizer(
+                batch, return_tensors="pt", truncation=True, max_length=512, padding=True
+            ).to(self.device)
+            with torch.no_grad():
+                logits = self.sup_model(**inputs).logits
+                probs = F.softmax(logits, dim=-1)[:, self.ai_label_idx].cpu().tolist()
+            all_probs.extend(probs)
+            weights.extend([max(len(c), 1) for c in batch])
+        return float(sum(p * w for p, w in zip(all_probs, weights)) / max(sum(weights), 1))
 
     def score_roberta_sentences(self, text: str) -> list[dict]:
         sents = split_chinese_sentences(text)
         if not sents:
             return []
-        inputs = self.sup_tokenizer(
-            sents, return_tensors="pt", truncation=True, max_length=256, padding=True
-        ).to(self.device)
-        with torch.no_grad():
-            logits = self.sup_model(**inputs).logits
-            probs = F.softmax(logits, dim=-1)[:, self.ai_label_idx].cpu().tolist()
-        return [{"sentence": s, "ai_prob": round(float(p), 4)} for s, p in zip(sents, probs)]
+        results = []
+        batch_size = 32
+        for i in range(0, len(sents), batch_size):
+            batch = sents[i : i + batch_size]
+            inputs = self.sup_tokenizer(
+                batch, return_tensors="pt", truncation=True, max_length=256, padding=True
+            ).to(self.device)
+            with torch.no_grad():
+                logits = self.sup_model(**inputs).logits
+                probs = F.softmax(logits, dim=-1)[:, self.ai_label_idx].cpu().tolist()
+            for s, p in zip(batch, probs):
+                results.append({"sentence": s, "ai_prob": round(float(p), 4)})
+        return results
 
     def score_causal_metrics(self, text: str) -> dict:
         """
-        单次前向推理同时精确计算：
+        基于长文本分窗汇总精确计算整篇指标（无长度截断）：
         - Perplexity (PPL): exp(-1/T * sum log p(x_t | x_<t))
         - Fast-DetectGPT 解析条件概率曲率 (Bao et al., ICLR 2024):
             d(x) = sum_t (log p(x_t|x_<t) - E_{v~p}[log p(v|x_<t)]) / sqrt(sum_t Var_{v~p}[log p(v|x_<t)])
         - GLTR Top-10 比例: 真实 Token 落入模型预测 Top-10 的比例 (越高越像 AI)
         - 句长突发性 (Sentence Length CV) 与句级困惑度突发性 (Sentence PPL Std)
         """
-        enc = self.lm_tokenizer(text, return_tensors="pt", truncation=True, max_length=768).to(self.device)
-        input_ids = enc["input_ids"]
-        if input_ids.shape[1] < 4:
+        enc = self.lm_tokenizer(text, return_tensors="pt", truncation=False)
+        full_ids = enc["input_ids"]
+        if full_ids.shape[1] < 4:
             return {
                 "ppl": 100.0,
                 "fast_detectgpt_curvature": 0.0,
@@ -118,41 +163,57 @@ class OpenSourceDetectorSuite:
                 "stat_ai_prob": 0.5,
             }
 
-        with torch.no_grad():
-            logits = self.lm_model(input_ids=input_ids).logits[0, :-1, :]  # (T, V)
-            labels = input_ids[0, 1:]  # (T,)
-            log_probs = F.log_softmax(logits, dim=-1)
-            probs = torch.exp(log_probs)
+        win = 768
+        total_tok = 0
+        sum_nll = 0.0
+        sum_num = 0.0
+        sum_var = 0.0
+        sum_top10 = 0
 
-            # 观测 Token 对数似然
-            token_log_probs = log_probs.gather(dim=-1, index=labels.unsqueeze(-1)).squeeze(-1)  # (T,)
-            nll = -token_log_probs.mean().item()
-            ppl = float(math.exp(min(nll, 12.0)))
+        for start in range(0, full_ids.shape[1] - 1, win):
+            seg_ids = full_ids[:, start : start + win].to(self.device)
+            if seg_ids.shape[1] < 2:
+                continue
+            with torch.no_grad():
+                logits = self.lm_model(input_ids=seg_ids).logits[0, :-1, :]
+                labels = seg_ids[0, 1:]
+                log_probs = F.log_softmax(logits, dim=-1)
+                probs = torch.exp(log_probs)
 
-            # Fast-DetectGPT 解析期望与方差
-            expected_log_probs = (probs * log_probs).sum(dim=-1)  # mu_t = -H(p_t)
-            var_log_probs = (probs * (log_probs - expected_log_probs.unsqueeze(-1)) ** 2).sum(dim=-1)
-            numerator = (token_log_probs - expected_log_probs).sum().item()
-            denominator = math.sqrt(max(var_log_probs.sum().item(), 1e-8))
-            curvature = float(numerator / denominator)
+                token_log_probs = log_probs.gather(dim=-1, index=labels.unsqueeze(-1)).squeeze(-1)
+                expected_log_probs = (probs * log_probs).sum(dim=-1)
+                var_log_probs = (probs * (log_probs - expected_log_probs.unsqueeze(-1)) ** 2).sum(dim=-1)
 
-            # 将曲率映射为 [0, 1] AI 概率 (经验校准：人类通常 curvature < 1.2，AI 通常 > 2.2)
-            fast_prob = float(1.0 / (1.0 + math.exp(-(curvature - 1.65) * 1.25)))
+                t_len = int(labels.shape[0])
+                total_tok += t_len
+                sum_nll += float((-token_log_probs).sum().item())
+                sum_num += float((token_log_probs - expected_log_probs).sum().item())
+                sum_var += float(var_log_probs.sum().item())
 
-            # GLTR: 观测 Token 的预测排名是否 <= 10
-            target_logits = logits.gather(dim=-1, index=labels.unsqueeze(-1))
-            ranks = (logits > target_logits).sum(dim=-1) + 1  # 1-indexed rank
-            gltr_top10 = float((ranks <= 10).float().mean().item())
+                target_logits = logits.gather(dim=-1, index=labels.unsqueeze(-1))
+                ranks = (logits > target_logits).sum(dim=-1) + 1
+                sum_top10 += int((ranks <= 10).sum().item())
+
+        nll = sum_nll / max(total_tok, 1)
+        ppl = float(math.exp(min(nll, 12.0)))
+        curvature = float(sum_num / math.sqrt(max(sum_var, 1e-8)))
+        fast_prob = float(1.0 / (1.0 + math.exp(-(curvature - 1.65) * 1.25)))
+        gltr_top10 = float(sum_top10 / max(total_tok, 1))
 
         # 句长突发性 (变异系数 CV = std / mean)
         sents = split_chinese_sentences(text)
         lens = [len(s) for s in sents]
         sent_len_cv = float(np.std(lens) / max(np.mean(lens), 1.0)) if len(lens) >= 2 else 0.0
 
-        # 句级 PPL 波动度 (Burstiness)
+        # 句级 PPL 波动度 (长文本均匀采样最多 20 句，兼顾整篇覆盖与速度)
         sent_ppls = []
         if len(sents) >= 2:
-            for s in sents[:12]:
+            if len(sents) > 20:
+                idxs = np.linspace(0, len(sents) - 1, 20, dtype=int)
+                sampled_sents = [sents[i] for i in idxs]
+            else:
+                sampled_sents = sents
+            for s in sampled_sents:
                 s_ids = self.lm_tokenizer(s, return_tensors="pt", truncation=True, max_length=192).to(self.device)["input_ids"]
                 if s_ids.shape[1] >= 4:
                     with torch.no_grad():

@@ -145,7 +145,32 @@ def diagnose_ai_tells(text: str) -> dict:
     }
 
 
-def _call_ollama(system_prompt: str, user_prompt: str, temperature: float = 0.85) -> str | None:
+def split_paragraphs_for_rewrite(text: str, max_chars: int = 480) -> list[str]:
+    """将整篇长论文按自然段切分为不超过 max_chars 的段落，保证长文改写不丢字、不断句。"""
+    raw_paras = [p.strip() for p in re.split(r"\n+", text.strip()) if p.strip()]
+    if not raw_paras:
+        return []
+    chunks = []
+    for p in raw_paras:
+        if len(p) <= max_chars:
+            chunks.append(p)
+        else:
+            sents = [s.strip() for s in re.split(r"(?<=[。！？；…])", p) if s.strip()]
+            buf = ""
+            for s in sents:
+                if len(buf) + len(s) <= max_chars:
+                    buf = f"{buf}{s}" if buf else s
+                else:
+                    if buf:
+                        chunks.append(buf)
+                    buf = s
+            if buf:
+                chunks.append(buf)
+    return chunks
+
+
+def _call_ollama(system_prompt: str, user_prompt: str, temperature: float = 0.85, num_predict: int = 1000) -> str | None:
+    pred_budget = max(num_predict, int(len(user_prompt) * 1.8))
     for host in OLLAMA_HOSTS:
         try:
             resp = requests.post(
@@ -160,15 +185,15 @@ def _call_ollama(system_prompt: str, user_prompt: str, temperature: float = 0.85
                         "temperature": temperature,
                         "top_p": 0.94,
                         "repeat_penalty": 1.02,
-                        "num_predict": 700,
+                        "num_predict": min(pred_budget, 2048),
                     },
                     "stream": False,
                 },
-                timeout=90,
+                timeout=120,
             )
             if resp.status_code == 200:
                 content = resp.json().get("message", {}).get("content", "").strip()
-                if len(content) >= 40:
+                if len(content) >= max(20, min(40, len(user_prompt) // 2)):
                     return content
         except Exception:
             continue
@@ -176,35 +201,47 @@ def _call_ollama(system_prompt: str, user_prompt: str, temperature: float = 0.85
 
 
 def rewrite_s1_rule_synonym(text: str, seed: int = 42) -> str:
-    """策略 S1：高频 AI 套话规则清洗 + 词性感知的常规同义词微扰（不依赖大模型）。"""
+    """策略 S1：高频 AI 套话规则清洗 + 词性感知的常规同义词微扰（支持任意长度全文，保留段落结构）。"""
     rng = random.Random(seed)
-    out = text.strip()
-    for pat, repl in AI_CLICHE_PATTERNS:
-        out = re.sub(pat, repl, out)
+    paras = [p.strip() for p in re.split(r"\n+", text.strip()) if p.strip()]
+    if not paras:
+        return ""
+    out_paras = []
+    for para in paras:
+        out = para
+        for pat, repl in AI_CLICHE_PATTERNS:
+            out = re.sub(pat, repl, out)
+        words = list(pseg.cut(out))
+        rebuilt = []
+        for w, flag in words:
+            if w in S1_SYNONYMS and rng.random() < 0.65:
+                rebuilt.append(S1_SYNONYMS[w])
+            else:
+                rebuilt.append(w)
+        out = "".join(rebuilt)
+        out = re.sub(r"，{2,}", "，", out)
+        out_paras.append(out.strip())
+    return "\n\n".join(out_paras)
 
-    words = list(pseg.cut(out))
-    rebuilt = []
-    for w, flag in words:
-        if w in S1_SYNONYMS and rng.random() < 0.65:
-            rebuilt.append(S1_SYNONYMS[w])
-        else:
-            rebuilt.append(w)
-    out = "".join(rebuilt)
-    out = re.sub(r"，{2,}", "，", out)
-    return out.strip()
 
-
-def rewrite_s2_llm_paraphrase(text: str) -> str:
-    """策略 S2：纯大模型提示词风格改写（模拟市面上普通“换语气重写”工具）。"""
+def rewrite_s2_llm_paraphrase(text: str, progress_cb=None) -> str:
+    """策略 S2：纯大模型提示词风格改写（支持长文本自动逐段重写并保留段落结构）。"""
     sys_p = (
         "你是一位经验丰富的中文编辑。请将用户给出的段落用自然、平实的中文重新表述，"
         "去掉生硬的公文套话（如‘总而言之’‘值得注意的是’‘赋能’‘范式’），保留全部核心论点与事实，"
         "字数与原文相近，只输出改写后的正文，不要任何解释。"
     )
-    res = _call_ollama(sys_p, text, temperature=0.8)
-    if res:
-        return res
-    return rewrite_s1_rule_synonym(text, seed=99)
+    chunks = split_paragraphs_for_rewrite(text, max_chars=480)
+    if not chunks:
+        return ""
+    outputs = []
+    total = len(chunks)
+    for idx, ch in enumerate(chunks, 1):
+        res = _call_ollama(sys_p, ch, temperature=0.8)
+        outputs.append(res if res else rewrite_s1_rule_synonym(ch, seed=99 + idx))
+        if progress_cb:
+            progress_cb(idx, total)
+    return "\n\n".join(outputs)
 
 
 def _post_llm_entropy_disruptor(text: str, seed: int = 42) -> str:
@@ -219,7 +256,6 @@ def _post_llm_entropy_disruptor(text: str, seed: int = 42) -> str:
     for pat, repl in AI_CLICHE_PATTERNS:
         cleaned = re.sub(pat, repl, cleaned)
 
-    # 分词级低概率地道词簇注入
     tokens = jieba.lcut(cleaned)
     mutated = []
     for tok in tokens:
@@ -229,13 +265,11 @@ def _post_llm_entropy_disruptor(text: str, seed: int = 42) -> str:
             mutated.append(tok)
     cleaned = "".join(mutated)
 
-    # 句法节奏与句长突发性重构
     sents = [s.strip() for s in re.split(r"(?<=[。！？])", cleaned) if len(s.strip()) >= 4]
     if len(sents) >= 3:
         new_sents = []
         inserted_q = ("？" in cleaned)
         for idx, s in enumerate(sents):
-            # 将部分多逗号长句改造为“破折号/分号”复合层次句
             commas = [m.start() for m in re.finditer("，", s)]
             if len(commas) >= 3 and idx % 2 == 0 and "——" not in s and "；" not in s:
                 c_pos = commas[1]
@@ -243,13 +277,9 @@ def _post_llm_entropy_disruptor(text: str, seed: int = 42) -> str:
                 s = s[:c_pos] + sep + s[c_pos + 1:]
 
             new_sents.append(s)
-            # 在第 1 或第 2 句后插入极短设问/评断短句，人为拉大句长标准差 (Burstiness)
             if idx == 1 and not inserted_q:
                 new_sents.append(rng.choice(BURST_INTERJECTIONS))
                 inserted_q = True
-            elif idx == 2 and len(sents) >= 5 and rng.random() < 0.5:
-                # 偶尔保留“形式上……，然而，却……”的碎逗号节奏
-                pass
         cleaned = "".join(new_sents)
 
     cleaned = re.sub(r"，([；——：])", r"\1", cleaned)
@@ -257,10 +287,9 @@ def _post_llm_entropy_disruptor(text: str, seed: int = 42) -> str:
     return cleaned.strip()
 
 
-def rewrite_s3_burstiness_entropy(text: str, seed: int = 42) -> str:
+def rewrite_s3_burstiness_entropy(text: str, seed: int = 42, progress_cb=None) -> str:
     """
-    策略 S3：句长突发性重构 + 逆自回归高困惑度词簇注入（本项目核心“去 AI 味”混合方案）。
-    第一阶段由本地模型打散八股三段式并注入长短句反差，第二阶段由算法级扰动器打破 LLM 局部平滑转移概率。
+    策略 S3：句长突发性重构 + 逆自回归高困惑度词簇注入（支持整篇长论文逐段改写，保留段落结构）。
     """
     sys_p = (
         "请将下文改写为极具人类随笔呼吸感的中文段落，严格遵守：\n"
@@ -268,17 +297,26 @@ def rewrite_s3_burstiness_entropy(text: str, seed: int = 42) -> str:
         "2. 句式长短剧烈交错：必须包含至少一句 8 字以内的极短设问或感叹短句，以及带分号（；）或破折号（——）的复合长句；\n"
         "3. 允许同一个核心名词在相邻分句自然重复，不要刻意换近义词；保留原文核心事实与论点，字数相当，只输出改写正文。"
     )
-    draft = _call_ollama(sys_p, text, temperature=0.95)
-    if not draft:
-        draft = rewrite_s1_rule_synonym(text, seed=seed)
-    return _post_llm_entropy_disruptor(draft, seed=seed)
+    chunks = split_paragraphs_for_rewrite(text, max_chars=480)
+    if not chunks:
+        return ""
+    outputs = []
+    total = len(chunks)
+    for idx, ch in enumerate(chunks, 1):
+        draft = _call_ollama(sys_p, ch, temperature=0.95)
+        if not draft:
+            draft = rewrite_s1_rule_synonym(ch, seed=seed + idx)
+        outputs.append(_post_llm_entropy_disruptor(draft, seed=seed + idx - 1))
+        if progress_cb:
+            progress_cb(idx, total)
+    return "\n\n".join(outputs)
 
 
-def rewrite_s4_human_in_loop(text: str, genre: str = "通用", seed: int = 42) -> str:
+def rewrite_s4_human_in_loop(text: str, genre: str = "通用", seed: int = 42, progress_cb=None) -> str:
     """
-    策略 S4：人机协同深度精修（模拟作者在 S3 辅助润色稿基础上补充一线具体锚点与个体审视口吻）。
+    策略 S4：人机协同深度精修（支持长文本逐段改写，并智能嵌入个体审视视角）。
     """
-    base = rewrite_s3_burstiness_entropy(text, seed=seed + 7)
+    base = rewrite_s3_burstiness_entropy(text, seed=seed + 7, progress_cb=progress_cb)
     genre_anchors = {
         "学术摘要": "（按课题组前两轮预实验的记录来看，这一现象在小样本场景下尤为扎眼。）",
         "课程议论文": "前阵子翻教研室攒下的几摞往届作业本，类似的苗头其实早就露出来了。",
@@ -286,9 +324,15 @@ def rewrite_s4_human_in_loop(text: str, genre: str = "通用", seed: int = 42) -
         "技术科普": "平时在本地环境亲手抓几次包、踩过两回报错坑，大概就能明白里头的门道。",
     }
     anchor = genre_anchors.get(genre, "结合平时实际接触到的具体案例来看，纸面推演和真实落地终归隔着一层。")
-    sents = [s.strip() for s in re.split(r"(?<=[。！？])", base) if s.strip()]
+    paras = [p.strip() for p in base.split("\n\n") if p.strip()]
+    if not paras:
+        return base
+    target_idx = 0 if len(paras) == 1 else len(paras) // 2
+    sents = [s.strip() for s in re.split(r"(?<=[。！？])", paras[target_idx]) if s.strip()]
     if len(sents) >= 2:
         insert_pos = min(2, len(sents) - 1)
         sents.insert(insert_pos, anchor)
-        return "".join(sents)
-    return base + anchor
+        paras[target_idx] = "".join(sents)
+    else:
+        paras[target_idx] = paras[target_idx] + anchor
+    return "\n\n".join(paras)

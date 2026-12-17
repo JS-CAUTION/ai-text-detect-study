@@ -6,8 +6,10 @@ app.py
 """
 import os
 import sys
+import io
 import html
 import json
+from docx import Document
 import streamlit as st
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -16,6 +18,7 @@ sys.path.insert(0, os.path.join(BASE_DIR, "src"))
 from detectors import OpenSourceDetectorSuite
 from humanizer import (
     diagnose_ai_tells,
+    split_paragraphs_for_rewrite,
     rewrite_s1_rule_synonym,
     rewrite_s2_llm_paraphrase,
     rewrite_s3_burstiness_entropy,
@@ -54,22 +57,44 @@ def render_highlighted_sentences(sent_scores: list[dict]) -> str:
     return "<div style='font-size:15px;'>" + " ".join(blocks) + "</div>"
 
 
+def extract_text_from_upload(uploaded_file) -> str:
+    raw_bytes = uploaded_file.getvalue()
+    if uploaded_file.name.lower().endswith(".docx"):
+        doc = Document(io.BytesIO(raw_bytes))
+        return "\n\n".join([p.text.strip() for p in doc.paragraphs if p.text.strip()])
+    return raw_bytes.decode("utf-8", errors="ignore").strip()
+
+
 st.title("面向中文写作场景的 AI 检测、去 AI 味辅助与教师综合研判平台")
 st.info("合规声明：本系统仅用于课程技术原理研究、检测器鲁棒性攻防验证及写作表达自然度优化，禁止用于学术作弊或消除版权溯源水印。")
 
 tab1, tab2, tab3 = st.tabs(["1. “去 AI 味”诊断与多策略辅助润色", "2. 教师端四维多模态综合研判台", "3. 课程对照实验看板与图表"])
 
 with tab1:
-    st.subheader("文本 AI 特征诊断与合规“去 AI 味”辅助润色")
+    st.subheader("文本 AI 特征诊断与合规“去 AI 味”辅助润色（支持整篇长论文分段无截断处理）")
     default_txt = (
         "在当今数字化转型不断深入的时代背景下，人工智能技术的发展正在深刻改变高等教育与学术研究的传统范式。"
         "值得注意的是，大语言模型不仅能够高效完成文献综述与文本润色，还在跨学科知识整合方面展现出显著优势。"
         "然而，凡事皆有两面性，过度依赖生成式人工智能也会带来学术诚信风险与独立思考能力退化等诸多挑战。"
         "总而言之，高校应当建立健全科学合理的评估机制，在拥抱技术创新的同时守住学术道德底线。"
     )
+    if "tab1_text_input" not in st.session_state:
+        st.session_state["tab1_text_input"] = default_txt
+    up_doc = st.file_uploader("可选：直接上传整篇论文/文档（.docx 或 .txt）自动导入全文", type=["docx", "txt"], key="tab1_upload")
+    if up_doc is not None and st.session_state.get("tab1_last_file") != up_doc.name:
+        st.session_state["tab1_text_input"] = extract_text_from_upload(up_doc)
+        st.session_state["tab1_last_file"] = up_doc.name
+
     col_in, col_ctrl = st.columns([3, 1.2])
     with col_in:
-        src_text = st.text_area("输入待诊断/待润色的中文段落（建议 180~500 字）：", value=default_txt, height=180)
+        src_text = st.text_area(
+            "输入待诊断/待润色的中文论文或段落（不限字数，超长文本将自动按段切分并滑动窗汇总评测）：",
+            height=220,
+            key="tab1_text_input",
+        )
+        n_chars = len(src_text.strip())
+        n_chunks = len(split_paragraphs_for_rewrite(src_text)) if src_text.strip() else 0
+        st.caption(f"当前文本长度：{n_chars} 字（系统将自动切分为 {n_chunks} 个语义段落逐段处理，不截断原文）")
     with col_ctrl:
         strategy = st.selectbox(
             "选择辅助润色/攻防验证策略：",
@@ -86,22 +111,29 @@ with tab1:
 
     if run_btn and src_text.strip():
         suite = load_detector_suite()
-        with st.spinner("正在执行开源检测器多维度分析与改写对比..."):
-            orig_metrics = suite.evaluate_all(src_text)
-            orig_sents = suite.score_roberta_sentences(src_text)
-            orig_diag = diagnose_ai_tells(src_text)
+        prog_bar = st.progress(0, text="正在对原文执行全篇无截断检测与特征诊断...")
+        orig_metrics = suite.evaluate_all(src_text)
+        orig_sents = suite.score_roberta_sentences(src_text)
+        orig_diag = diagnose_ai_tells(src_text)
 
-            if strategy.startswith("S1"):
-                rewritten = rewrite_s1_rule_synonym(src_text)
-            elif strategy.startswith("S2"):
-                rewritten = rewrite_s2_llm_paraphrase(src_text)
-            elif strategy.startswith("S3"):
-                rewritten = rewrite_s3_burstiness_entropy(src_text)
-            else:
-                rewritten = rewrite_s4_human_in_loop(src_text, genre=genre_opt)
+        def on_rewrite_progress(done: int, total: int):
+            pct = 15 + int(65 * done / max(total, 1))
+            prog_bar.progress(pct, text=f"正在逐段改写处理：{done} / {total} 段...")
 
-            new_metrics = suite.evaluate_all(rewritten)
-            new_sents = suite.score_roberta_sentences(rewritten)
+        if strategy.startswith("S1"):
+            rewritten = rewrite_s1_rule_synonym(src_text)
+            prog_bar.progress(80, text="正在对改写全文执行多维复检...")
+        elif strategy.startswith("S2"):
+            rewritten = rewrite_s2_llm_paraphrase(src_text, progress_cb=on_rewrite_progress)
+        elif strategy.startswith("S3"):
+            rewritten = rewrite_s3_burstiness_entropy(src_text, progress_cb=on_rewrite_progress)
+        else:
+            rewritten = rewrite_s4_human_in_loop(src_text, genre=genre_opt, progress_cb=on_rewrite_progress)
+
+        prog_bar.progress(85, text="正在对改写全文执行全篇复检与句级高亮...")
+        new_metrics = suite.evaluate_all(rewritten)
+        new_sents = suite.score_roberta_sentences(rewritten)
+        prog_bar.progress(100, text="全篇检测与改写对比完成！")
 
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("RoBERTa AI概率", f"{new_metrics['roberta_ai_prob']*100:.1f}%", f"{(new_metrics['roberta_ai_prob']-orig_metrics['roberta_ai_prob'])*100:+.1f}%", delta_color="inverse")
@@ -123,7 +155,13 @@ with tab1:
         with right_col:
             st.markdown("#### 改写后文本及句级高亮对比")
             st.markdown(render_highlighted_sentences(new_sents), unsafe_allow_html=True)
-            st.text_area("可复制的改写文本（建议人工二次校对逻辑与事实）：", value=rewritten, height=130)
+            st.text_area("可复制的改写文本（建议人工二次校对逻辑与事实）：", value=rewritten, height=180)
+            st.download_button(
+                "导出改写后全文 (.txt)",
+                data=rewritten.encode("utf-8"),
+                file_name="rewritten_output.txt",
+                mime="text/plain",
+            )
 
 with tab2:
     st.subheader("教师端多模态综合研判流程（拒绝“唯检测率定作弊”）")
@@ -131,11 +169,16 @@ with tab2:
 
     col_a, col_b = st.columns([1.2, 1.1])
     with col_a:
-        uploaded_docx = st.file_uploader("可选：上传学生提交的 .docx 作业以自动提取元数据修订次数与编辑时长", type=["docx"])
-        doc_meta = extract_docx_telemetry(uploaded_docx.read()) if uploaded_docx else None
+        if "teacher_text" not in st.session_state:
+            st.session_state["teacher_text"] = default_txt
+        uploaded_docx = st.file_uploader("可选：上传学生提交的 .docx 作业（自动提取全文、修订次数与编辑时长）", type=["docx"])
+        doc_meta = extract_docx_telemetry(uploaded_docx.getvalue()) if uploaded_docx else None
+        if uploaded_docx and st.session_state.get("tab2_last_file") != uploaded_docx.name:
+            st.session_state["teacher_text"] = extract_text_from_upload(uploaded_docx)
+            st.session_state["tab2_last_file"] = uploaded_docx.name
         if doc_meta:
             st.success(f"已解析 Word 元数据：作者={doc_meta['creator']} | 修订次数={doc_meta['revision_count']} | 累计编辑时长={doc_meta['total_edit_minutes']} 分钟")
-        stu_text = st.text_area("学生作业核心正文片段：", value=default_txt, height=160, key="teacher_text")
+        stu_text = st.text_area("学生作业正文（支持整篇导入或粘贴）：", height=180, key="teacher_text")
         stu_genre = st.selectbox("作业文体（用于误报基线校准）：", ["课程议论文", "学术摘要", "公文规范", "技术科普", "新闻时评"], key="teacher_genre")
 
     with col_b:
