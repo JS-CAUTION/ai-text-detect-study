@@ -9,11 +9,20 @@ import sys
 import io
 import html
 import json
+import importlib
 from docx import Document
 import streamlit as st
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(BASE_DIR, "src"))
+
+import detectors
+import humanizer
+import teacher_judge
+
+importlib.reload(detectors)
+importlib.reload(humanizer)
+importlib.reload(teacher_judge)
 
 from detectors import OpenSourceDetectorSuite
 from humanizer import (
@@ -35,7 +44,7 @@ st.set_page_config(page_title="中文文本 AI 检测、去 AI 味诊断与教�
 
 
 @st.cache_resource(show_spinner="正在加载本地开源中文检测器 (RoBERTa-Chinese + Qwen2.5-0.5B Fast-DetectGPT + KGW)...")
-def load_detector_suite():
+def load_detector_suite(_ver: str = "v2_fused_20261217"):
     return OpenSourceDetectorSuite()
 
 
@@ -116,7 +125,7 @@ with tab1:
             index=2,
         )
         genre_opt = st.selectbox("所属写作场景：", ["学术论文 / 综述", "课程议论文", "学术摘要", "新闻时评", "技术科普"])
-        run_btn = st.button("运行检测诊断与改写对比", type="primary", use_container_width=True)
+        run_btn = st.button("运行检测诊断与改写对比", type="primary", width="stretch")
 
     if run_btn and src_text.strip():
         suite = load_detector_suite()
@@ -248,4 +257,4 @@ with tab3:
         fpath = os.path.join(fig_dir, fname)
         if os.path.exists(fpath):
             st.markdown(f"**{title}**")
-            st.image(fpath, use_container_width=True)
+            st.image(fpath, width="stretch")
