@@ -30,7 +30,7 @@ def plot_fig1_roc_and_metrics(df_exp1, summary):
 
     ax = axes[0]
     curves = [
-        ("RoBERTa-Chinese (有监督)", "roberta_ai_prob", "#2B5B84", "-"),
+        ("MPU-RoBERTa zhv3 (有监督)", "roberta_ai_prob", "#2B5B84", "-"),
         ("Fast-DetectGPT (零样本曲率)", "fast_detectgpt_prob", "#E06D53", "--"),
         ("PPL+Burstiness+GLTR (统计法)", "stat_ai_prob", "#3B9A9C", "-."),
         ("多检测器加权融合", "ensemble_ai_prob", "#7D5BA6", ":"),
@@ -49,7 +49,7 @@ def plot_fig1_roc_and_metrics(df_exp1, summary):
     ax2 = axes[1]
     bm = summary["baseline_metrics"]
     names = ["RoBERTa-Chinese", "Fast-DetectGPT", "Stat-PPL-GLTR", "Ensemble"]
-    cn_names = ["RoBERTa\n(有监督)", "Fast-DetectGPT\n(条件概率曲率)", "PPL+GLTR\n(统计特征)", "多检测器\n融合基线"]
+    cn_names = ["MPU-RoBERTa\n(zhv3 有监督)", "Fast-DetectGPT\n(条件概率曲率)", "PPL+GLTR\n(统计特征)", "多检测器\n融合基线"]
     x = np.arange(len(names))
     w = 0.24
     f1s = [bm[n]["f1"] * 100 for n in names]
@@ -94,10 +94,10 @@ def plot_fig2_genre_false_positive(df_exp1):
     ax.grid(axis="y", linestyle="--", alpha=0.35)
 
     ax2 = axes[1]
-    mat = pd.DataFrame(index=genres, columns=["RoBERTa-Chinese", "Fast-DetectGPT", "PPL+GLTR统计法"], dtype=float)
+    mat = pd.DataFrame(index=genres, columns=["MPU-RoBERTa(zhv3)", "Fast-DetectGPT", "PPL+GLTR统计法"], dtype=float)
     for g in genres:
         sub = df_h[df_h["genre"] == g]
-        mat.loc[g, "RoBERTa-Chinese"] = sub["roberta_pred_ai"].mean() * 100
+        mat.loc[g, "MPU-RoBERTa(zhv3)"] = sub["roberta_pred_ai"].mean() * 100
         mat.loc[g, "Fast-DetectGPT"] = sub["fast_detectgpt_pred_ai"].mean() * 100
         mat.loc[g, "PPL+GLTR统计法"] = sub["stat_pred_ai"].mean() * 100
 
@@ -129,7 +129,7 @@ def plot_fig3_evasion_comparison(df_exp2):
     ax = axes[0]
     x = np.arange(len(order))
     w = 0.25
-    b1 = ax.bar(x - w, agg["rob_tpr"] * 100, width=w, color="#2B5B84", label="RoBERTa-Chinese 检出率")
+    b1 = ax.bar(x - w, agg["rob_tpr"] * 100, width=w, color="#2B5B84", label="MPU-RoBERTa(zhv3) 检出率")
     b2 = ax.bar(x, agg["fast_tpr"] * 100, width=w, color="#E06D53", label="Fast-DetectGPT 检出率")
     b3 = ax.bar(x + w, agg["stat_tpr"] * 100, width=w, color="#3B9A9C", label="PPL+GLTR 统计检出率")
     for bars in [b1, b2, b3]:
@@ -145,8 +145,8 @@ def plot_fig3_evasion_comparison(df_exp2):
     ax.grid(axis="y", linestyle="--", alpha=0.35)
 
     ax2 = axes[1]
-    ax2.plot(x, agg["rob_prob"] * 100, marker="o", linewidth=2.3, color="#2B5B84", label="RoBERTa 平均 AI 概率")
-    ax2.plot(x, agg["fast_prob"] * 100, marker="s", linewidth=2.3, color="#E06D53", label="Fast-DetectGPT 平均 AI 概率")
+    ax2.plot(x, agg["rob_prob"] * 100, marker="o", linewidth=2.3, color="#2B5B84", label="MPU-RoBERTa(zhv3) 平均概率")
+    ax2.plot(x, agg["fast_prob"] * 100, marker="s", linewidth=2.3, color="#E06D53", label="Fast-DetectGPT 平均概率")
     ax2.plot(x, agg["ens_prob"] * 100, marker="^", linewidth=2.6, linestyle="--", color="#7D5BA6", label="融合平均 AI 概率")
     ax2.axhline(50, color="#C0392B", linestyle=":", linewidth=1.6, label="50% 分类判定警戒线")
     for xi, val in zip(x, agg["ens_prob"] * 100):

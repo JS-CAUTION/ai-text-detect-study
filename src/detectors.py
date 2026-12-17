@@ -1,7 +1,7 @@
 """
 detectors.py
 集成三类典型开源中文 AI 文本检测方法：
-1. 有监督预训练分类器：Hello-SimpleAI/chatgpt-detector-roberta-chinese (基于 HC3-Chinese 微调)
+1. 有监督多尺度预训练分类器：yuchuantian/AIGC_detector_zhv3 (基于 chinese-roberta-wwm-ext 与 MPU 多尺度正无标签学习微调，支持 DeepSeek/Qwen/GPT-4 等现代中文大模型)
 2. 零样本条件概率曲率检测：Fast-DetectGPT (Bao et al., ICLR 2024) 解析曲率统计量
 3. 经典统计特征检测：困惑度 (Perplexity)、句际突发性 (Burstiness) 与 GLTR Top-10 词频占比
 """
@@ -22,7 +22,13 @@ os.environ["HF_ENDPOINT"] = os.environ.get("HF_ENDPOINT", "https://hf-mirror.com
 from transformers import AutoTokenizer, AutoModelForSequenceClassification, AutoModelForCausalLM
 from watermark import KGWWatermarkDetector
 
-SUPERVISED_MODEL_ID = "Hello-SimpleAI/chatgpt-detector-roberta-chinese"
+SUPERVISED_LOCAL_DIR = os.path.join(MODEL_CACHE, "aigc_detector_zhv3")
+SUPERVISED_MODEL_ID = (
+    SUPERVISED_LOCAL_DIR
+    if os.path.exists(os.path.join(SUPERVISED_LOCAL_DIR, "pytorch_model.bin"))
+    or os.path.exists(os.path.join(SUPERVISED_LOCAL_DIR, "model.safetensors"))
+    else "yuchuantian/AIGC_detector_zhv3"
+)
 CAUSAL_LOCAL_DIR = os.path.join(MODEL_CACHE, "qwen25_05b")
 CAUSAL_MODEL_ID = CAUSAL_LOCAL_DIR if os.path.exists(os.path.join(CAUSAL_LOCAL_DIR, "model.safetensors")) else "Qwen/Qwen2.5-0.5B-Instruct"
 
@@ -114,7 +120,7 @@ class OpenSourceDetectorSuite:
             low = str(name).lower()
             if any(k in low for k in ["chatgpt", "ai", "machine", "bot", "generated"]):
                 return int(idx)
-        # Hello-SimpleAI 默认 0=Human, 1=ChatGPT
+        # yuchuantian/AIGC_detector_zhv3 实测确认 LABEL_0=Human, LABEL_1=AI
         return 1
 
     def score_roberta(self, text: str) -> float:
@@ -227,7 +233,7 @@ class OpenSourceDetectorSuite:
                 ppl_prob = 1.0 / (1.0 + math.exp((ppl - 26.0) / 7.5))
                 curv_prob = 1.0 / (1.0 + math.exp(-(curv - 1.2) * 1.15))
                 stat_prob = 0.45 * ppl_prob + 0.35 * gltr10 + 0.20 * curv_prob
-                fused = max(0.35 * float(rp) + 0.65 * stat_prob, 0.72 * float(rp))
+                fused = max(0.68 * float(rp) + 0.32 * stat_prob, 0.97 * float(rp))
             else:
                 ppl = 30.0
                 fused = float(rp)
@@ -339,9 +345,13 @@ class OpenSourceDetectorSuite:
         roberta_prob = self.score_roberta(text)
         causal_res = self.score_causal_metrics(text)
         wm_res = self.wm_detector.detect(text)
-        ensemble_prob = round(
-            0.45 * roberta_prob + 0.35 * causal_res["fast_detectgpt_prob"] + 0.20 * causal_res["stat_ai_prob"], 4
+        base_ensemble = (
+            0.60 * roberta_prob
+            + 0.25 * causal_res["fast_detectgpt_prob"]
+            + 0.15 * causal_res["stat_ai_prob"]
         )
+        # 当多模型训练的新版有监督分类器给出高置信 AI 判定时，避免小参数跨族因果代理(0.5B)将其拉低至漏报区
+        ensemble_prob = round(max(base_ensemble, 0.82 * roberta_prob), 4)
         return {
             "char_len": len(text.strip()),
             "roberta_ai_prob": round(roberta_prob, 4),

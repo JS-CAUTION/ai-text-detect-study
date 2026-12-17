@@ -43,8 +43,8 @@ from teacher_judge import (
 st.set_page_config(page_title="中文文本 AI 检测、去 AI 味诊断与教师多模态研判平台", layout="wide")
 
 
-@st.cache_resource(show_spinner="正在加载本地开源中文检测器 (RoBERTa-Chinese + Qwen2.5-0.5B Fast-DetectGPT + KGW)...")
-def load_detector_suite(_ver: str = "v2_fused_20261217"):
+@st.cache_resource(show_spinner="正在加载本地开源中文检测器 (MPU-RoBERTa zhv3 + Qwen2.5-0.5B Fast-DetectGPT + KGW)...")
+def load_detector_suite(_ver: str = "v3_zhv3_20261217"):
     return OpenSourceDetectorSuite()
 
 
@@ -68,7 +68,7 @@ def render_highlighted_sentences(sent_scores: list[dict]) -> str:
         else:
             bg, bd = "#DCFCE7", "#22C55E"
         blocks.append(
-            f'<span title="句级融合 AI 概率: {p*100:.1f}% (RoBERTa={rp*100:.1f}%, 句PPL={ppl})" '
+            f'<span title="句级融合 AI 概率: {p*100:.1f}% (zhv3分类器={rp*100:.1f}%, 句PPL={ppl})" '
             f'style="background:{bg}; border-bottom:2px solid {bd}; '
             f'padding:2px 4px; margin:2px; border-radius:4px; line-height:1.9; display:inline;">{txt}</span>'
         )
@@ -153,14 +153,19 @@ with tab1:
         new_sents = suite.score_sentences_fused(rewritten)
         prog_bar.progress(100, text="全篇检测与改写对比完成！")
 
+        st.info(
+            f"原文检测：综合 AI 概率 {orig_metrics['ensemble_ai_prob']*100:.1f}%（zhv3 分类器 {orig_metrics['roberta_ai_prob']*100:.1f}%）"
+            f"  →  改写后：综合 AI 概率 {new_metrics['ensemble_ai_prob']*100:.1f}%（zhv3 分类器 {new_metrics['roberta_ai_prob']*100:.1f}%）"
+        )
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("综合 AI 概率", f"{new_metrics['ensemble_ai_prob']*100:.1f}%", f"{(new_metrics['ensemble_ai_prob']-orig_metrics['ensemble_ai_prob'])*100:+.1f}%", delta_color="inverse")
-        c2.metric("RoBERTa AI概率", f"{new_metrics['roberta_ai_prob']*100:.1f}%", f"{(new_metrics['roberta_ai_prob']-orig_metrics['roberta_ai_prob'])*100:+.1f}%", delta_color="inverse")
+        c2.metric("MPU-RoBERTa(zhv3) AI概率", f"{new_metrics['roberta_ai_prob']*100:.1f}%", f"{(new_metrics['roberta_ai_prob']-orig_metrics['roberta_ai_prob'])*100:+.1f}%", delta_color="inverse")
         c3.metric("Fast-DetectGPT 曲率", f"{new_metrics['fast_detectgpt_curvature']:.2f}", f"{new_metrics['fast_detectgpt_curvature']-orig_metrics['fast_detectgpt_curvature']:+.2f}", delta_color="inverse")
         c4.metric("困惑度 (PPL)", f"{new_metrics['ppl']:.1f}", f"{new_metrics['ppl']-orig_metrics['ppl']:+.1f}")
         c5.metric("句长突发性 (CV)", f"{new_metrics['sent_len_cv']:.2f}", f"{new_metrics['sent_len_cv']-orig_metrics['sent_len_cv']:+.2f}")
 
         st.caption("颜色图例：🔴 红底 = 该句融合 AI 疑似度高（≥65%）｜ 🟡 黄底 = 疑似边界（40%~65%）｜ 🟢 绿底 = 表达自然（<40%）｜ ⬜ 灰底 = 标题/关键词行（原样保留）。鼠标悬停可看单句概率与困惑度。")
+        st.caption("提示：若局部改写后困惑度 (PPL) 与 Fast-DetectGPT 曲率已明显改善，但 zhv3 分类器仍维持高位，表明新一代多尺度检测器对表层词汇与句长微扰具有较强抗性（与商业平台表现一致），需结合人工重构论述逻辑。")
         left_col, right_col = st.columns(2)
         with left_col:
             st.markdown("#### 原文句级 AI 风险高亮")

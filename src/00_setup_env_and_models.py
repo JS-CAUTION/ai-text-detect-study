@@ -18,7 +18,13 @@ os.environ["HF_ENDPOINT"] = os.environ.get("HF_ENDPOINT", "https://hf-mirror.com
 
 from transformers import AutoTokenizer, AutoModelForSequenceClassification, AutoModelForCausalLM
 
-SUPERVISED_DETECTOR_ID = "Hello-SimpleAI/chatgpt-detector-roberta-chinese"
+SUPERVISED_LOCAL_DIR = os.path.join(MODEL_CACHE, "aigc_detector_zhv3")
+SUPERVISED_DETECTOR_ID = (
+    SUPERVISED_LOCAL_DIR
+    if os.path.exists(os.path.join(SUPERVISED_LOCAL_DIR, "pytorch_model.bin"))
+    or os.path.exists(os.path.join(SUPERVISED_LOCAL_DIR, "model.safetensors"))
+    else "yuchuantian/AIGC_detector_zhv3"
+)
 CAUSAL_LOCAL_DIR = os.path.join(MODEL_CACHE, "qwen25_05b")
 CAUSAL_LM_ID = CAUSAL_LOCAL_DIR if os.path.exists(os.path.join(CAUSAL_LOCAL_DIR, "model.safetensors")) else "Qwen/Qwen2.5-0.5B-Instruct"
 OLLAMA_HOSTS = ["http://127.0.0.1:11435", "http://127.0.0.1:11434"]

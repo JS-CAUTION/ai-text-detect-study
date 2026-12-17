@@ -1,7 +1,7 @@
 """
 02_run_experiments.py
 运行完整四组攻防与研判对照实验并落盘全部 CSV / JSON 原始实验数据：
-- 实验一 (exp1_baseline_detection.csv)：三类开源检测器（RoBERTa-Chinese / Fast-DetectGPT / PPL+Burstiness+GLTR）与 KGW 水印在 4 大中文文体上的基础检出率、AUROC、误报率(FPR)与漏报率(FNR)评测；
+- 实验一 (exp1_baseline_detection.csv)：三类开源检测器（MPU-RoBERTa zhv3 / Fast-DetectGPT / PPL+Burstiness+GLTR）与 KGW 水印在 4 大中文文体上的基础检出率、AUROC、误报率(FPR)与漏报率(FNR)评测；
 - 实验二 (exp2_evasion_comparison.csv)：4 种“去 AI 味”规避策略 (S1~S4) 在 24 条多文体 AI 文本上的绕过效果、困惑度/突发性迁移及语义保真度对照实验；
 - 实验三 (exp3_watermark_evasion.csv)：4 种规避策略对 20 条 KGW 红绿词表水印样本的绿名单占比与 z-score 衰减破坏评测；
 - 实验四 (exp4_multimodal_simulation.csv)：单一文本检测一刀切 vs 教师端四维多模态综合研判框架在典型教学场景中的防误判/防漏判仿真对比。
@@ -10,6 +10,7 @@ import os
 import sys
 import json
 import time
+import argparse
 import numpy as np
 import pandas as pd
 import jieba
@@ -47,14 +48,14 @@ def compute_semantic_similarity(text_a: str, text_b: str) -> float:
     return round(0.55 * sim_w + 0.45 * sim_c, 4)
 
 
-def run_all_experiments():
+def run_all_experiments(rescore_only: bool = False):
     corpus_path = os.path.join(PROC_DIR, "chinese_corpus.jsonl")
     wm_path = os.path.join(PROC_DIR, "watermarked_corpus.jsonl")
 
     corpus = [json.loads(l) for l in open(corpus_path, encoding="utf-8") if l.strip()]
     wm_corpus = [json.loads(l) for l in open(wm_path, encoding="utf-8") if l.strip()]
 
-    print("[INIT] 正在加载开源中文检测与水印评测套件 (RoBERTa + Qwen2.5-0.5B Fast-DetectGPT + KGW)...", flush=True)
+    print("[INIT] 正在加载开源中文检测与水印评测套件 (MPU-RoBERTa zhv3 + Qwen2.5-0.5B Fast-DetectGPT + KGW)...", flush=True)
     suite = OpenSourceDetectorSuite()
 
     # ==================== 实验一：基础检测与多文体误报/漏报基线 ====================
@@ -110,48 +111,45 @@ def run_all_experiments():
         print(f"      [{det_name}] AUROC={auc:.4f}, F1={f1:.4f}, TPR={rec_s:.2%}, FPR={fpr:.2%}, FNR={fnr:.2%}", flush=True)
 
     # ==================== 实验二：四类“去 AI 味”规避方案对照实验 ====================
-    print("\n[EXP 2] 正在执行四策略“去 AI 味”规避对照实验 (4 文体 × 6 条 = 24 条 AI 样本 × 5 状态 = 120 次评测)...", flush=True)
-    ai_subset = []
-    for g in ["学术摘要", "课程议论文", "新闻时评", "技术科普"]:
-        g_ai = [r for r in corpus if r["label"] == "ai" and r["genre"] == g][:6]
-        ai_subset.extend(g_ai)
-
+    exp2_csv_path = os.path.join(PROC_DIR, "exp2_evasion_comparison.csv")
     exp2_rows = []
     sample_showcases = []
     t1 = time.time()
-    for idx, rec in enumerate(ai_subset, 1):
-        orig = rec["text"]
-        s1 = rewrite_s1_rule_synonym(orig, seed=100 + idx)
-        s2 = rewrite_s2_llm_paraphrase(orig)
-        s3 = rewrite_s3_burstiness_entropy(orig, seed=200 + idx)
-        s4 = rewrite_s4_human_in_loop(orig, genre=rec["genre"], seed=300 + idx)
+    if rescore_only and os.path.exists(exp2_csv_path):
+        print("\n[EXP 2] --rescore 模式：直接读取已有 120 条实验二改写文本，使用新版检测器重新打分...", flush=True)
+        prev_exp2 = pd.read_csv(exp2_csv_path)
+        showcase_ids = []
+        showcase_map = {}
+        orig_by_id = {}
+        for _, r in prev_exp2.iterrows():
+            sid = r["sample_id"]
+            if r["strategy_code"] == "Original_AI":
+                orig_by_id[sid] = str(r["text"])
+            if sid not in showcase_map and len(showcase_ids) < 4:
+                showcase_ids.append(sid)
+                showcase_map[sid] = {"id": sid, "genre": r["genre"], "topic": r["topic"], "variants": {}}
 
-        variants = [
-            ("Original_AI", "原始AI文本", orig),
-            ("S1_Rule_Synonym", "S1:套话清洗+同义词微扰", s1),
-            ("S2_LLM_Paraphrase", "S2:纯大模型提示词改写", s2),
-            ("S3_Burstiness_Entropy", "S3:突发性重构+高困惑度注入", s3),
-            ("S4_Human_In_Loop", "S4:人机协同深度精修", s4),
-        ]
-
-        showcase_item = {"id": rec["id"], "genre": rec["genre"], "topic": rec["topic"], "variants": {}}
-        for code, cname, txt in variants:
+        for idx, (_, r) in enumerate(prev_exp2.iterrows(), 1):
+            sid = r["sample_id"]
+            code = r["strategy_code"]
+            txt = str(r["text"])
+            orig = orig_by_id.get(sid, txt)
             ev = suite.evaluate_all(txt)
-            sim = 1.0 if code == "Original_AI" else compute_semantic_similarity(orig, txt)
+            sim = float(r["semantic_similarity"]) if pd.notna(r.get("semantic_similarity")) else (1.0 if code == "Original_AI" else compute_semantic_similarity(orig, txt))
             diag = diagnose_ai_tells(txt)
             exp2_rows.append({
-                "sample_id": rec["id"],
-                "genre": rec["genre"],
-                "topic": rec["topic"],
+                "sample_id": sid,
+                "genre": r["genre"],
+                "topic": r["topic"],
                 "strategy_code": code,
-                "strategy_name": cname,
+                "strategy_name": r["strategy_name"],
                 "semantic_similarity": sim,
                 "cliche_count": diag["cliche_count"],
                 "text": txt,
                 **ev,
             })
-            if idx <= 4:
-                showcase_item["variants"][code] = {
+            if sid in showcase_map:
+                showcase_map[sid]["variants"][code] = {
                     "text": txt,
                     "roberta_ai_prob": ev["roberta_ai_prob"],
                     "fast_detectgpt_prob": ev["fast_detectgpt_prob"],
@@ -160,52 +158,108 @@ def run_all_experiments():
                     "sent_len_cv": ev["sent_len_cv"],
                     "semantic_similarity": sim,
                 }
-        if idx <= 4:
-            sample_showcases.append(showcase_item)
+            if idx % 20 == 0 or idx == len(prev_exp2):
+                print(f"      -> 实验二复测进度: {idx}/{len(prev_exp2)} 条 (耗时 {time.time()-t1:.1f}s)", flush=True)
+        sample_showcases = [showcase_map[sid] for sid in showcase_ids]
+    else:
+        print("\n[EXP 2] 正在执行四策略“去 AI 味”规避对照实验 (4 文体 × 6 条 = 24 条 AI 样本 × 5 状态 = 120 次评测)...", flush=True)
+        ai_subset = []
+        for g in ["学术摘要", "课程议论文", "新闻时评", "技术科普"]:
+            g_ai = [r for r in corpus if r["label"] == "ai" and r["genre"] == g][:6]
+            ai_subset.extend(g_ai)
 
-        if idx % 4 == 0 or idx == len(ai_subset):
-            print(f"      -> 实验二进度: {idx}/{len(ai_subset)} 样本组 (耗时 {time.time()-t1:.1f}s)", flush=True)
+        for idx, rec in enumerate(ai_subset, 1):
+            orig = rec["text"]
+            s1 = rewrite_s1_rule_synonym(orig, seed=100 + idx)
+            s2 = rewrite_s2_llm_paraphrase(orig)
+            s3 = rewrite_s3_burstiness_entropy(orig, seed=200 + idx)
+            s4 = rewrite_s4_human_in_loop(orig, genre=rec["genre"], seed=300 + idx)
+
+            variants = [
+                ("Original_AI", "原始AI文本", orig),
+                ("S1_Rule_Synonym", "S1:套话清洗+同义词微扰", s1),
+                ("S2_LLM_Paraphrase", "S2:纯大模型提示词改写", s2),
+                ("S3_Burstiness_Entropy", "S3:突发性重构+高困惑度注入", s3),
+                ("S4_Human_In_Loop", "S4:人机协同深度精修", s4),
+            ]
+
+            showcase_item = {"id": rec["id"], "genre": rec["genre"], "topic": rec["topic"], "variants": {}}
+            for code, cname, txt in variants:
+                ev = suite.evaluate_all(txt)
+                sim = 1.0 if code == "Original_AI" else compute_semantic_similarity(orig, txt)
+                diag = diagnose_ai_tells(txt)
+                exp2_rows.append({
+                    "sample_id": rec["id"],
+                    "genre": rec["genre"],
+                    "topic": rec["topic"],
+                    "strategy_code": code,
+                    "strategy_name": cname,
+                    "semantic_similarity": sim,
+                    "cliche_count": diag["cliche_count"],
+                    "text": txt,
+                    **ev,
+                })
+                if idx <= 4:
+                    showcase_item["variants"][code] = {
+                        "text": txt,
+                        "roberta_ai_prob": ev["roberta_ai_prob"],
+                        "fast_detectgpt_prob": ev["fast_detectgpt_prob"],
+                        "ensemble_ai_prob": ev["ensemble_ai_prob"],
+                        "ppl": ev["ppl"],
+                        "sent_len_cv": ev["sent_len_cv"],
+                        "semantic_similarity": sim,
+                    }
+            if idx <= 4:
+                sample_showcases.append(showcase_item)
+
+            if idx % 4 == 0 or idx == len(ai_subset):
+                print(f"      -> 实验二进度: {idx}/{len(ai_subset)} 样本组 (耗时 {time.time()-t1:.1f}s)", flush=True)
 
     df_exp2 = pd.DataFrame(exp2_rows)
-    df_exp2.to_csv(os.path.join(PROC_DIR, "exp2_evasion_comparison.csv"), index=False, encoding="utf-8-sig")
+    df_exp2.to_csv(exp2_csv_path, index=False, encoding="utf-8-sig")
 
     # ==================== 实验三：规避手段对 KGW 文本水印识别的影响 ====================
-    print(f"\n[EXP 3] 正在执行规避手段对 {len(wm_corpus)} 条 KGW 水印文本的衰减破坏实验...", flush=True)
-    exp3_rows = []
-    t2 = time.time()
-    for idx, rec in enumerate(wm_corpus, 1):
-        orig = rec["text"]
-        s1 = rewrite_s1_rule_synonym(orig, seed=400 + idx)
-        s2 = rewrite_s2_llm_paraphrase(orig)
-        s3 = rewrite_s3_burstiness_entropy(orig, seed=500 + idx)
-        s4 = rewrite_s4_human_in_loop(orig, genre=rec["genre"], seed=600 + idx)
+    exp3_csv_path = os.path.join(PROC_DIR, "exp3_watermark_evasion.csv")
+    if rescore_only and os.path.exists(exp3_csv_path):
+        print("\n[EXP 3] --rescore 模式：直接复用已有 KGW 水印衰减实验结果 exp3_watermark_evasion.csv...", flush=True)
+        df_exp3 = pd.read_csv(exp3_csv_path)
+    else:
+        print(f"\n[EXP 3] 正在执行规避手段对 {len(wm_corpus)} 条 KGW 水印文本的衰减破坏实验...", flush=True)
+        exp3_rows = []
+        t2 = time.time()
+        for idx, rec in enumerate(wm_corpus, 1):
+            orig = rec["text"]
+            s1 = rewrite_s1_rule_synonym(orig, seed=400 + idx)
+            s2 = rewrite_s2_llm_paraphrase(orig)
+            s3 = rewrite_s3_burstiness_entropy(orig, seed=500 + idx)
+            s4 = rewrite_s4_human_in_loop(orig, genre=rec["genre"], seed=600 + idx)
 
-        for code, cname, txt in [
-            ("Original_WM", "原始带水印文本", orig),
-            ("S1_Rule_Synonym", "S1:套话清洗+同义词微扰", s1),
-            ("S2_LLM_Paraphrase", "S2:纯大模型提示词改写", s2),
-            ("S3_Burstiness_Entropy", "S3:突发性重构+高困惑度注入", s3),
-            ("S4_Human_In_Loop", "S4:人机协同深度精修", s4),
-        ]:
-            wm_res = suite.wm_detector.detect(txt)
-            sim = 1.0 if code == "Original_WM" else compute_semantic_similarity(orig, txt)
-            exp3_rows.append({
-                "sample_id": rec["id"],
-                "genre": rec["genre"],
-                "strategy_code": code,
-                "strategy_name": cname,
-                "num_tokens_scored": wm_res["num_tokens_scored"],
-                "green_fraction": wm_res["green_fraction"],
-                "z_score": wm_res["z_score"],
-                "p_value": wm_res["p_value"],
-                "watermark_survived": int(wm_res["is_watermarked"]),
-                "semantic_similarity": sim,
-            })
-        if idx % 5 == 0 or idx == len(wm_corpus):
-            print(f"      -> 实验三进度: {idx}/{len(wm_corpus)} 水印样本组 (耗时 {time.time()-t2:.1f}s)", flush=True)
+            for code, cname, txt in [
+                ("Original_WM", "原始带水印文本", orig),
+                ("S1_Rule_Synonym", "S1:套话清洗+同义词微扰", s1),
+                ("S2_LLM_Paraphrase", "S2:纯大模型提示词改写", s2),
+                ("S3_Burstiness_Entropy", "S3:突发性重构+高困惑度注入", s3),
+                ("S4_Human_In_Loop", "S4:人机协同深度精修", s4),
+            ]:
+                wm_res = suite.wm_detector.detect(txt)
+                sim = 1.0 if code == "Original_WM" else compute_semantic_similarity(orig, txt)
+                exp3_rows.append({
+                    "sample_id": rec["id"],
+                    "genre": rec["genre"],
+                    "strategy_code": code,
+                    "strategy_name": cname,
+                    "num_tokens_scored": wm_res["num_tokens_scored"],
+                    "green_fraction": wm_res["green_fraction"],
+                    "z_score": wm_res["z_score"],
+                    "p_value": wm_res["p_value"],
+                    "watermark_survived": int(wm_res["is_watermarked"]),
+                    "semantic_similarity": sim,
+                })
+            if idx % 5 == 0 or idx == len(wm_corpus):
+                print(f"      -> 实验三进度: {idx}/{len(wm_corpus)} 水印样本组 (耗时 {time.time()-t2:.1f}s)", flush=True)
 
-    df_exp3 = pd.DataFrame(exp3_rows)
-    df_exp3.to_csv(os.path.join(PROC_DIR, "exp3_watermark_evasion.csv"), index=False, encoding="utf-8-sig")
+        df_exp3 = pd.DataFrame(exp3_rows)
+        df_exp3.to_csv(exp3_csv_path, index=False, encoding="utf-8-sig")
 
     # ==================== 实验四：教师端多模态综合研判框架仿真验证 ====================
     print("\n[EXP 4] 正在运行教师端四维多模态综合研判防误判/防漏判仿真对比...", flush=True)
@@ -352,4 +406,7 @@ def run_all_experiments():
 
 
 if __name__ == "__main__":
-    run_all_experiments()
+    parser = argparse.ArgumentParser(description="运行四组对照实验并生成统计汇总")
+    parser.add_argument("--rescore", action="store_true", help="复用已有实验二改写文本与实验三水印结果，仅用新版检测器重算全部指标")
+    args = parser.parse_args()
+    run_all_experiments(rescore_only=args.rescore)
