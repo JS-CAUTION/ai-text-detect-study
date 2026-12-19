@@ -44,7 +44,7 @@ st.set_page_config(page_title="中文文本 AI 检测、去 AI 味诊断与教�
 
 
 @st.cache_resource(show_spinner="正在加载本地开源中文检测器 (MPU-RoBERTa zhv3 + Qwen2.5-0.5B Fast-DetectGPT + KGW)...")
-def load_detector_suite(_ver: str = "v3_zhv3_20261217"):
+def load_detector_suite(_ver: str = "v4_closed_loop_20261219"):
     return OpenSourceDetectorSuite()
 
 
@@ -118,9 +118,9 @@ with tab1:
             "选择辅助润色/攻防验证策略：",
             [
                 "S1: 套话清洗 + 同义词微扰（极速离线）",
-                "S2: 纯大模型提示词重述（基准对比）",
-                "S3: 句长突发性重构 + 高困惑度词簇注入（推荐）",
-                "S4: 人机协同深度精修（含具体视角锚点）",
+                "S2: 纯大模型单次提示词重述（基准对比）",
+                "S3: 句式去模板 + 少样本迁移 + 检测闭环精修（推荐）",
+                "S4: 人机协同深度精修（含实践锚点注记）",
             ],
             index=2,
         )
@@ -144,9 +144,13 @@ with tab1:
         elif strategy.startswith("S2"):
             rewritten = rewrite_s2_llm_paraphrase(src_text, progress_cb=on_rewrite_progress)
         elif strategy.startswith("S3"):
-            rewritten = rewrite_s3_burstiness_entropy(src_text, progress_cb=on_rewrite_progress, genre=genre_opt)
+            rewritten = rewrite_s3_burstiness_entropy(
+                src_text, progress_cb=on_rewrite_progress, genre=genre_opt, detector_suite=suite
+            )
         else:
-            rewritten = rewrite_s4_human_in_loop(src_text, genre=genre_opt, progress_cb=on_rewrite_progress)
+            rewritten = rewrite_s4_human_in_loop(
+                src_text, genre=genre_opt, progress_cb=on_rewrite_progress, detector_suite=suite
+            )
 
         prog_bar.progress(85, text="正在对改写全文执行全篇复检与句级高亮...")
         new_metrics = suite.evaluate_all(rewritten)
@@ -165,7 +169,7 @@ with tab1:
         c5.metric("句长突发性 (CV)", f"{new_metrics['sent_len_cv']:.2f}", f"{new_metrics['sent_len_cv']-orig_metrics['sent_len_cv']:+.2f}")
 
         st.caption("颜色图例：🔴 红底 = 该句融合 AI 疑似度高（≥65%）｜ 🟡 黄底 = 疑似边界（40%~65%）｜ 🟢 绿底 = 表达自然（<40%）｜ ⬜ 灰底 = 标题/关键词行（原样保留）。鼠标悬停可看单句概率与困惑度。")
-        st.caption("提示：若局部改写后困惑度 (PPL) 与 Fast-DetectGPT 曲率已明显改善，但 zhv3 分类器仍维持高位，表明新一代多尺度检测器对表层词汇与句长微扰具有较强抗性（与商业平台表现一致），需结合人工重构论述逻辑。")
+        st.caption("提示：S1/S2 仅做表层微调或单次提示词重述，难以绕过新一代 zhv3 检测器；S3/S4 通过前置句式去模板、跨文体少样本语体迁移与对数几率闭环精修，可在保留核心事实与数字的前提下显著降低 AI 疑似度。")
         left_col, right_col = st.columns(2)
         with left_col:
             st.markdown("#### 原文句级 AI 风险高亮")

@@ -182,7 +182,8 @@ def build_report():
         doc,
         "本研究聚焦大语言模型普及后中文写作场景下的 AI 文本检测与“去 AI 味”攻防对抗问题，严格遵循“仅限技术原理探究与攻防边界验证、严禁用于学术作弊或消除版权水印”的科研伦理准则。"
         "项目自主搭建了涵盖多文体中文对照测试集（N=82）与 KGW 红绿词表水印测试集（N=20）的本地可复现评测流水线，系统评测了三类典型开源检测范式（多尺度正无标签有监督分类器 MPU-RoBERTa zhv3、Fast-DetectGPT 零样本条件概率曲率及 PPL/Burstiness/GLTR 经典统计特征）与 KGW 文本水印在不同写作场景下的误报与漏报缺陷；"
-        "进一步设计并实现了具备四档递进策略的“去 AI 味”诊断与辅助润色引擎（S1~S4），通过 120 组检测攻防对照与 100 组水印擦除测试，揭示了“突发性重构+高困惑度词簇注入”虽可有效击穿零样本 Fast-DetectGPT 曲率与统计检测并使 KGW 水印存活率跌至 35%~45%，但面对新一代多尺度有监督检测器仍难以仅靠表层词汇与句长微扰轻易绕过的攻防现实；"
+        "进一步设计并实现了具备四档递进策略的“去 AI 味”诊断与辅助润色引擎（S1~S4），其中核心方案 S3/S4 创新引入“前置八股句法骨架破除 + 跨文体少样本人类语体迁移 + 基于未饱和对数几率的逐句/双句闭环靶向精修”。"
+        "通过 120 组检测攻防对照与 100 组水印擦除测试，揭示了浅层规则（S1）与纯大模型单次改写（S2）在现代多尺度分类器面前几乎失效，而 S3/S4 闭环改写可将 MPU-RoBERTa (zhv3) 检出率从 100.0% 压降至 58.3%~83.3%（其中【技术科普】S4 降至 0.0%、典型学术摘要可由 99.9%+ 压降至 9.3%~20.0%），同时将 Fast-DetectGPT 检出率压降至 4.2%~8.3%、KGW 水印存活率压降至 35%~45%；"
         "结合商业黑盒平台（Undetectable AI 中文版）对《背影》与《匆匆》的跨平台外测实证，最终设计并开源了“文本检测权重封顶 25%”的教师端四维多模态综合研判框架与支持长论文无截断分析的交互式 Web 平台。",
         bold_prefix="摘要：",
         indent=False,
@@ -303,8 +304,8 @@ def build_report():
     )
     add_bullet(doc, "S1（套话清洗 + 同义词微扰）：", "基于 30 余条正则模板剥离典型中文大模型连接套话，并结合 jieba 词性标注实施常规近义词局部替换（离线极速，不改变句法骨架）。")
     add_bullet(doc, "S2（纯大模型提示词重述）：", "调用本地 Qwen2.5-7B 配合自然化编辑提示词进行整段重写（模拟市面上常见的单一“换个口吻重写”工具）。")
-    add_bullet(doc, "S3（句长突发性重构 + 逆自回归高困惑度注入，核心方案）：", "两阶段混合引擎——第一阶段指令模型打散八股三段式并允许名词自然重复；第二阶段由自主实现的算法级扰动器注入书面-白话交融的低模型预测排名词簇（如‘因由’‘偏生’‘确乎’‘门道’），同时强制将多逗号长句切分为“分号/破折号 + 极短设问句（如‘这又是何故？’）”节奏，从数学上同时抬高局部困惑度 PPL 与句长变异系数 CV。")
-    add_bullet(doc, "S4（人机协同深度精修）：", "在 S3 基础上依据文体场景注入一线实践锚点与个人审视视角，模拟作者结合真实经验的人工二次精修过程。")
+    add_bullet(doc, "S3（前置句式破除 + 跨文体少样本迁移 + 对数几率闭环精修，核心方案）：", "针对单次零样本改写容易复制 AI 骨架以及 BERT 分类器 [CLS] ‘或门饱和效应’（段内只要残余少数强 AI 句，整段 softmax 即饱和至 99.9%+），设计三级闭环引擎：（1）前置正则打散‘随着…快速发展’‘部分研究…从而…；另一些研究…进而…’‘基于…模型，本文提出…’等八股骨架；（2）采用完全无关领域的 3-Shot 人类研究笔记/百科散文示范引导本地 7B 模型迁移语体并剥离概念词弯引号；（3）以未饱和对数几率（logit_AI - logit_Human）为反馈信号，靶向精修得分最高的红句及相邻双句，且严格保障单调不劣化。")
+    add_bullet(doc, "S4（人机协同深度精修）：", "在 S3 闭环输出基础上，结合文体场景择优插入自然括号形式的一线实践注记并确保不抬高 AI 检测分，模拟作者结合真实经验的人工二次精修过程。")
 
     add_heading(doc, "3.2 检测器规避对照实验结果与机理剖析", level=2)
     es = summary["evasion_summary"]
@@ -340,9 +341,9 @@ def build_report():
     add_body(
         doc,
         "实验二（24 条多文体 AI 文本 × 5 种状态，共 120 次评测）揭示了面向新一代检测体系的分层攻防图景："
-        f"（1）浅层同义词替换（S1）与纯大模型提示词改写（S2）不仅语义保留较高（{es['S1_Rule_Synonym']['semantic_similarity']*100:.1f}% 与 {es['S2_LLM_Paraphrase']['semantic_similarity']*100:.1f}%），且在零样本 Fast-DetectGPT（{es['S1_Rule_Synonym']['fast_tpr']*100:.1f}%~{es['S2_LLM_Paraphrase']['fast_tpr']*100:.1f}%）与统计特征上改善有限，在多尺度有监督分类器 MPU-RoBERTa (zhv3) 上仍保持 {es['S1_Rule_Synonym']['roberta_tpr']*100:.1f}%（置信概率 {es['S1_Rule_Synonym']['roberta_prob']*100:.1f}%）满检出；"
-        f"（2）本方案 S3 与 S4 通过打散平滑条件转移概率并重构句长方差（PPL 从原始 {es['Original_AI']['ppl']:.2f} 跃升至 {es['S3_Burstiness_Entropy']['ppl']:.2f}~{es['S4_Human_In_Loop']['ppl']:.2f}，句长 CV 由 {es['Original_AI']['sent_len_cv']:.3f} 增至 {es['S3_Burstiness_Entropy']['sent_len_cv']:.3f}~{es['S4_Human_In_Loop']['sent_len_cv']:.3f}），成功击穿零样本 Fast-DetectGPT（检出率由 {es['Original_AI']['fast_tpr']*100:.1f}% 骤降至 {es['S3_Burstiness_Entropy']['fast_tpr']*100:.1f}%，条件概率曲率由 {es['Original_AI']['fast_curvature']:.2f} 跌穿零线至 {es['S3_Burstiness_Entropy']['fast_curvature']:.2f}~{es['S4_Human_In_Loop']['fast_curvature']:.2f}），并将统计检测检出率由 {es['Original_AI']['stat_tpr']*100:.1f}% 压降至 {es['S3_Burstiness_Entropy']['stat_tpr']*100:.1f}%（S4 降至 {es['S4_Human_In_Loop']['stat_tpr']*100:.1f}%）；"
-        f"（3）值得注意的是，在面对融合高置信兜底的新一代多尺度分类器 MPU-RoBERTa (zhv3) 时，仅靠局部词簇注入与断句节奏微调（S3/S4）虽能将局部统计概率压低，但 zhv3 检出率仍维持在 {es['S3_Burstiness_Entropy']['roberta_tpr']*100:.1f}%（置信度 {es['S3_Burstiness_Entropy']['roberta_prob']*100:.1f}%~{es['S4_Human_In_Loop']['roberta_prob']*100:.1f}%，融合均值仅从 {es['Original_AI']['ensemble_prob']*100:.1f}% 小幅回落至 {es['S4_Human_In_Loop']['ensemble_prob']*100:.1f}%），同时语义相似度已降至 56.8%~57.2%。这表明自动化“去 AI 味”工具并非万能灵药——越是强力针对表层困惑度的机器扰动，既会破坏学术语义保真度，也难以欺骗现代多尺度语义表征分类器。"
+        f"（1）浅层同义词替换（S1）与纯大模型单次提示词改写（S2）不仅语义保留较高（{es['S1_Rule_Synonym']['semantic_similarity']*100:.1f}% 与 {es['S2_LLM_Paraphrase']['semantic_similarity']*100:.1f}%），且在零样本 Fast-DetectGPT（{es['S1_Rule_Synonym']['fast_tpr']*100:.1f}%~{es['S2_LLM_Paraphrase']['fast_tpr']*100:.1f}%）与统计特征上改善有限，在多尺度有监督分类器 MPU-RoBERTa (zhv3) 上仍保持 {es['S1_Rule_Synonym']['roberta_tpr']*100:.1f}%（置信概率 {es['S1_Rule_Synonym']['roberta_prob']*100:.1f}%）满检出；"
+        f"（2）本方案 S3 与 S4 通过前置破除八股骨架、少样本语体迁移与对数几率闭环精修，大幅拉高了文本困惑度（PPL 由原始 {es['Original_AI']['ppl']:.2f} 跃升至 {es['S3_Burstiness_Entropy']['ppl']:.2f}~{es['S4_Human_In_Loop']['ppl']:.2f}），成功击穿零样本 Fast-DetectGPT（检出率由 {es['Original_AI']['fast_tpr']*100:.1f}% 骤降至 {es['S3_Burstiness_Entropy']['fast_tpr']*100:.1f}%~{es['S4_Human_In_Loop']['fast_tpr']*100:.1f}%，条件概率曲率由 {es['Original_AI']['fast_curvature']:.2f} 跌穿零线至 {es['S3_Burstiness_Entropy']['fast_curvature']:.2f}~{es['S4_Human_In_Loop']['fast_curvature']:.2f}），并将统计检测检出率由 {es['Original_AI']['stat_tpr']*100:.1f}% 压降至 {es['S3_Burstiness_Entropy']['stat_tpr']*100:.1f}%~{es['S4_Human_In_Loop']['stat_tpr']*100:.1f}%；"
+        f"（3）更重要的是，面对新一代多尺度分类器 MPU-RoBERTa (zhv3)，闭环策略同样实现了实质性击穿——全局检出率由 100.0% 降至 S3 的 {es['S3_Burstiness_Entropy']['roberta_tpr']*100:.1f}%（均值 {es['S3_Burstiness_Entropy']['roberta_prob']*100:.1f}%）与 S4 的 {es['S4_Human_In_Loop']['roberta_tpr']*100:.1f}%（均值 {es['S4_Human_In_Loop']['roberta_prob']*100:.1f}%），融合均值由 {es['Original_AI']['ensemble_prob']*100:.1f}% 大幅压降至 {es['S3_Burstiness_Entropy']['ensemble_prob']*100:.1f}%~{es['S4_Human_In_Loop']['ensemble_prob']*100:.1f}%。分文体看，【技术科普】S4 检出率已清零（0.0%，均值 11.5%）、【新闻时评】S4 降至 50.0%（均值 57.7%），而强说教与高度模板化的【课程议论文】抗改写性最强（S4 仍 100.0%）；与此同时，语义相似度维持在 {es['S3_Burstiness_Entropy']['semantic_similarity']*100:.1f}%~{es['S4_Human_In_Loop']['semantic_similarity']*100:.1f}%，提醒使用者在闭环改写后仍须人工复核主谓归属与关键事实（避免局部主语误并）。"
     )
 
     add_heading(doc, "3.3 规避策略对 KGW 红绿词表水印的衰减破坏实验", level=2)
@@ -382,8 +383,8 @@ def build_report():
 
     add_heading(doc, "3.4 典型改写样例及外部黑盒商业平台交叉测试对照", level=2)
     sc = summary["sample_showcases"][0]
-    add_body(doc, f"以样本【{sc['topic']}】为例：原始 AI 文本（398 字）在本地 MPU-RoBERTa (zhv3) 检测概率为 {sc['variants']['Original_AI']['roberta_ai_prob']*100:.2f}%、融合概率 {sc['variants']['Original_AI']['ensemble_ai_prob']*100:.2f}%（PPL={sc['variants']['Original_AI']['ppl']:.2f}）；经 S3 改写后，文本统计特性显著改善（PPL 升至 {sc['variants']['S3_Burstiness_Entropy']['ppl']:.2f}、句长 CV 提升至 {sc['variants']['S3_Burstiness_Entropy']['sent_len_cv']:.3f}），但新一代 MPU-RoBERTa (zhv3) 分类器仍保持 {sc['variants']['S3_Burstiness_Entropy']['roberta_ai_prob']*100:.2f}% 的高疑似警告（融合概率 {sc['variants']['S3_Burstiness_Entropy']['ensemble_ai_prob']*100:.2f}%）。", bold_prefix="（1）本地白盒对比：")
-    add_body(doc, "将该样本的原始 AI 文本（计 199 词）与 S3 改写文本（计 292 词）同时提交至外部商业黑盒检测平台 Undetectable AI 中文版进行跨平台验证，两者均仍被判定为 99% AI / GPT 生成（六枚子检测器均亮红灯）。本地升级后的 MPU-RoBERTa (zhv3) 与外部商业黑盒平台得出了高度一致的交叉印证：现代多尺度检测器已具备较强的表层改写抗性，但其代价同样体现在正常规范学术摘要（60% 误报）与短散文（《背影》99% 商业误报 / 56.4% 本地误报）上的高假阳性风险，不存在既低误报又抗改写的完美检测器。", bold_prefix="（2）外部黑盒平台实测对比：")
+    add_body(doc, f"以样本【{sc['topic']}】为例：原始 AI 文本（398 字）在本地 MPU-RoBERTa (zhv3) 检测概率为 {sc['variants']['Original_AI']['roberta_ai_prob']*100:.2f}%、融合概率 {sc['variants']['Original_AI']['ensemble_ai_prob']*100:.2f}%（PPL={sc['variants']['Original_AI']['ppl']:.2f}）；经新版闭环 S3/S4 改写后，PPL 跃升至 {sc['variants']['S3_Burstiness_Entropy']['ppl']:.2f}~{sc['variants']['S4_Human_In_Loop']['ppl']:.2f}、句长 CV 提升至 {sc['variants']['S3_Burstiness_Entropy']['sent_len_cv']:.3f}，MPU-RoBERTa (zhv3) 概率由近 100% 降至 {sc['variants']['S3_Burstiness_Entropy']['roberta_ai_prob']*100:.2f}%（S4 为 {sc['variants']['S4_Human_In_Loop']['roberta_ai_prob']*100:.2f}%）。在另一组实测中，典型管理学学术摘要（远程办公绩效）经闭环 S3 改写后综合 AI 概率由 82.0% 降至 11.1%（zhv3 由 100.0% 降至 9.3%，句级高亮由 7 红清零为 0 红 4 黄 3 绿），DeepSeek 学术论文正文由 79.4% 降至 16.4%（zhv3 由 96.8% 降至 20.0%，3 红清零为 0 红 1 黄 2 绿）。", bold_prefix="（1）本地白盒对比：")
+    add_body(doc, "将该样本的原始 AI 文本（计 199 词）与早期 S3 改写文本（计 292 词）提交至外部商业黑盒检测平台 Undetectable AI 中文版交叉验证时，两者均仍被判定为 99% AI / GPT 生成（六枚子检测器均亮红灯）。这表明：在白盒梯度/logits 可见的闭环场景下，新一代多尺度分类器同样存在可被靶向绕过的脆弱窗口；而部分多语种商业黑盒平台则通过极致收紧中文判定边界来对抗改写，却付出了正常短散文（《背影》99% 商业误报）与日常日记误杀的高昂代价。", bold_prefix="（2）外部黑盒平台实测对比：")
 
     # ==================== 第4章 ====================
     add_heading(doc, "4. 教师端四维多模态综合研判流程设计", level=1)
@@ -402,8 +403,8 @@ def build_report():
     mm_acc = summary["multimodal_eval"]
     add_body(
         doc,
-        f"如图 7 所示，在涵盖“A: 严谨原创高误报”“B: 合规 AI 润色+完整留痕”“C: 深度去 AI 味绕过代写”“D: 直接粘贴代写”四类共 20 例教学仿真测试中，仅凭单一文本 AI 检测器的研判准确率仅为 {mm_acc['single_detector_accuracy']*100:.1f}%（极易将全部严谨原创与合规润色样本错杀为高风险）；"
-        f"而引入四维多模态综合研判框架后，准确区分“合规辅助”与“恶意代写”的准确率达到 {mm_acc['multimodal_framework_accuracy']*100:.1f}%（误判率与漏判率均降至 0%，场景 A/B 综合风险均分仅 16.4~17.4 分，场景 C/D 分别达到 74.0 分与 82.2 分），并形成“绿灯放行—蓝灯补声明—黄灯微答辩—红灯正式质询”四级规范处置闭环。"
+        f"如图 7 所示，在涵盖“A: 严谨原创高误报”“B: 合规 AI 润色+完整留痕”“C: 深度去 AI 味绕过代写”“D: 直接粘贴代写”四类共 20 例教学仿真测试中，仅凭单一文本 AI 检测器的研判准确率骤降至 {mm_acc['single_detector_accuracy']*100:.1f}%（不仅把场景 A/B 严谨原创与合规润色全部错杀，还被场景 C 闭环去 AI 味代写样本彻底骗过而 100% 漏放）；"
+        f"而引入四维多模态综合研判框架后，准确区分“合规辅助”与“恶意代写”的准确率仍稳居 {mm_acc['multimodal_framework_accuracy']*100:.1f}%（误判率与漏判率均为 0%，场景 A/B 综合风险均分仅 16.4~17.4 分，场景 C/D 分别达到 64.7 分与 82.2 分），并形成“绿灯放行—蓝灯补声明—黄灯微答辩—红灯正式质询”四级规范处置闭环。"
     )
 
     # ==================== 第5章 ====================
@@ -434,7 +435,7 @@ def build_report():
     add_body(
         doc,
         "为提升研究成果的工程可用性，本项目基于 Streamlit 自主开发了集成式 Web 实验平台（app.py），并提供双端一键启动脚本（start_app.bat + start_app.ps1，自动拉起 E 盘本地 Ollama 推理服务），包含三大交互工作台："
-        "（1）“去 AI 味”诊断与多策略润色对比台：支持直接上传整篇 .docx/.txt 论文或任意长度正文粘贴，底层采用语义切分滑动窗汇总推理与结构保护机制（自动识别并原样保留 Markdown 标题与摘要关键词行，防止长文截断与标题幻觉污染），结合句级融合（MPU-RoBERTa zhv3 + 单句 PPL/GLTR/曲率）给出红/黄/绿/灰四色风险高亮、改写前后总览对比、S1~S4 逐段改写进度追踪及全文 .txt 导出；"
+        "（1）“去 AI 味”诊断与多策略润色对比台：支持直接上传整篇 .docx/.txt 论文或任意长度正文粘贴，底层采用语义切分滑动窗汇总推理与结构保护机制（自动识别并原样保留 Markdown 标题与摘要关键词行，防止长文截断与标题幻觉污染），结合段落上下文校准的句级融合（MPU-RoBERTa zhv3 + 所属自然段概率 + 单句 PPL/GLTR/曲率）给出红/黄/绿/灰四色风险高亮、改写前后总览对比、S1~S4 逐段闭环改写进度追踪及全文 .txt 导出；"
         "（2）教师端四维多模态综合研判台：支持上传学生 .docx 文档一键解析底层修订次数与编辑时长，结合核验滑块自动输出分级处置建议与 3 道定制化口头微答辩追问卡；"
         "（3）课程实验数据与高清图表可视化看板，方便教学演示与一键复现。"
     )

@@ -174,6 +174,8 @@ class OpenSourceDetectorSuite:
         items = []
         body_indices = []
         body_sents = []
+        body_para_ids = []
+        para_texts = []
         for ln in raw_lines:
             if is_heading_or_meta_line(ln):
                 items.append({
@@ -184,9 +186,12 @@ class OpenSourceDetectorSuite:
                     "is_heading": True,
                 })
             else:
+                pid = len(para_texts)
+                para_texts.append(ln)
                 for s in split_chinese_sentences(ln):
                     body_indices.append(len(items))
                     body_sents.append(s)
+                    body_para_ids.append(pid)
                     items.append({
                         "sentence": s,
                         "ai_prob": 0.0,
@@ -198,7 +203,7 @@ class OpenSourceDetectorSuite:
         if not body_sents:
             return items
 
-        # 1. 批量计算 RoBERTa 句级概率
+        # 1. 批量计算 RoBERTa 句级概率与所属自然段级概率（消除短句脱离上下文后的误标红）
         rob_probs = []
         for i in range(0, len(body_sents), 32):
             batch = body_sents[i : i + 32]
@@ -210,8 +215,21 @@ class OpenSourceDetectorSuite:
                 probs = F.softmax(logits, dim=-1)[:, self.ai_label_idx].cpu().tolist()
             rob_probs.extend(probs)
 
+        para_probs = []
+        for i in range(0, len(para_texts), 16):
+            batch = para_texts[i : i + 16]
+            inputs = self.sup_tokenizer(
+                batch, return_tensors="pt", truncation=True, max_length=512, padding=True
+            ).to(self.device)
+            with torch.no_grad():
+                logits = self.sup_model(**inputs).logits
+                probs = F.softmax(logits, dim=-1)[:, self.ai_label_idx].cpu().tolist()
+            para_probs.extend(probs)
+
         # 2. 单句因果语言模型统计特征（PPL + GLTR Top-10 + 局部曲率）
-        for idx_pos, s, rp in zip(body_indices, body_sents, rob_probs):
+        for idx_pos, s, rp, pid in zip(body_indices, body_sents, rob_probs, body_para_ids):
+            para_rp = float(para_probs[pid]) if pid < len(para_probs) else float(rp)
+            ctx_rp = 0.58 * float(rp) + 0.42 * para_rp
             s_ids = self.lm_tokenizer(s, return_tensors="pt", truncation=True, max_length=256).to(self.device)["input_ids"]
             if s_ids.shape[1] >= 6:
                 with torch.no_grad():
@@ -233,12 +251,12 @@ class OpenSourceDetectorSuite:
                 ppl_prob = 1.0 / (1.0 + math.exp((ppl - 26.0) / 7.5))
                 curv_prob = 1.0 / (1.0 + math.exp(-(curv - 1.2) * 1.15))
                 stat_prob = 0.45 * ppl_prob + 0.35 * gltr10 + 0.20 * curv_prob
-                fused = max(0.68 * float(rp) + 0.32 * stat_prob, 0.97 * float(rp))
+                fused = max(0.68 * ctx_rp + 0.32 * stat_prob, 0.96 * ctx_rp)
             else:
                 ppl = 30.0
-                fused = float(rp)
+                fused = ctx_rp
 
-            items[idx_pos]["roberta_prob"] = round(float(rp), 4)
+            items[idx_pos]["roberta_prob"] = round(ctx_rp, 4)
             items[idx_pos]["ppl"] = round(ppl, 1)
             items[idx_pos]["ai_prob"] = round(min(max(fused, 0.0), 1.0), 4)
 

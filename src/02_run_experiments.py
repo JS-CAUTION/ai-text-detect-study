@@ -48,7 +48,7 @@ def compute_semantic_similarity(text_a: str, text_b: str) -> float:
     return round(0.55 * sim_w + 0.45 * sim_c, 4)
 
 
-def run_all_experiments(rescore_only: bool = False):
+def run_all_experiments(rescore_only: bool = False, update_s3s4: bool = False):
     corpus_path = os.path.join(PROC_DIR, "chinese_corpus.jsonl")
     wm_path = os.path.join(PROC_DIR, "watermarked_corpus.jsonl")
 
@@ -59,28 +59,33 @@ def run_all_experiments(rescore_only: bool = False):
     suite = OpenSourceDetectorSuite()
 
     # ==================== 实验一：基础检测与多文体误报/漏报基线 ====================
-    print(f"\n[EXP 1] 正在对 {len(corpus)} 条人类/AI 中文对照样本运行基础检测实验...", flush=True)
-    exp1_rows = []
-    t0 = time.time()
-    for idx, rec in enumerate(corpus, 1):
-        res = suite.evaluate_all(rec["text"])
-        diag = diagnose_ai_tells(rec["text"])
-        row = {
-            "id": rec["id"],
-            "genre": rec["genre"],
-            "topic": rec["topic"],
-            "label": rec["label"],
-            "is_ai": 1 if rec["label"] == "ai" else 0,
-            "source": rec["source"],
-            "cliche_count": diag["cliche_count"],
-            **res,
-        }
-        exp1_rows.append(row)
-        if idx % 20 == 0 or idx == len(corpus):
-            print(f"      -> 实验一进度: {idx}/{len(corpus)} (耗时 {time.time()-t0:.1f}s)", flush=True)
+    exp1_csv_path = os.path.join(PROC_DIR, "exp1_baseline_detection.csv")
+    if update_s3s4 and os.path.exists(exp1_csv_path):
+        print("\n[EXP 1] --update-s3s4 模式：直接复用已有 exp1_baseline_detection.csv...", flush=True)
+        df_exp1 = pd.read_csv(exp1_csv_path)
+    else:
+        print(f"\n[EXP 1] 正在对 {len(corpus)} 条人类/AI 中文对照样本运行基础检测实验...", flush=True)
+        exp1_rows = []
+        t0 = time.time()
+        for idx, rec in enumerate(corpus, 1):
+            res = suite.evaluate_all(rec["text"])
+            diag = diagnose_ai_tells(rec["text"])
+            row = {
+                "id": rec["id"],
+                "genre": rec["genre"],
+                "topic": rec["topic"],
+                "label": rec["label"],
+                "is_ai": 1 if rec["label"] == "ai" else 0,
+                "source": rec["source"],
+                "cliche_count": diag["cliche_count"],
+                **res,
+            }
+            exp1_rows.append(row)
+            if idx % 20 == 0 or idx == len(corpus):
+                print(f"      -> 实验一进度: {idx}/{len(corpus)} (耗时 {time.time()-t0:.1f}s)", flush=True)
 
-    df_exp1 = pd.DataFrame(exp1_rows)
-    df_exp1.to_csv(os.path.join(PROC_DIR, "exp1_baseline_detection.csv"), index=False, encoding="utf-8-sig")
+        df_exp1 = pd.DataFrame(exp1_rows)
+        df_exp1.to_csv(exp1_csv_path, index=False, encoding="utf-8-sig")
 
     df_main = df_exp1[~df_exp1["id"].str.startswith("classic_")].copy()
     y_true = df_main["is_ai"].values
@@ -115,7 +120,78 @@ def run_all_experiments(rescore_only: bool = False):
     exp2_rows = []
     sample_showcases = []
     t1 = time.time()
-    if rescore_only and os.path.exists(exp2_csv_path):
+    if update_s3s4 and os.path.exists(exp2_csv_path):
+        print("\n[EXP 2] --update-s3s4 模式：保留 Original/S1/S2 72 条，仅重跑新版 S3/S4 闭环改写 (24 组 × 2 = 48 条)...", flush=True)
+        prev_exp2 = pd.read_csv(exp2_csv_path)
+        ordered_sids = list(dict.fromkeys(prev_exp2["sample_id"].tolist()))
+        showcase_ids = ordered_sids[:4]
+        showcase_map = {}
+
+        for g_idx, sid in enumerate(ordered_sids, 1):
+            grp = prev_exp2[prev_exp2["sample_id"] == sid]
+            orig_row = grp[grp["strategy_code"] == "Original_AI"].iloc[0]
+            orig = str(orig_row["text"])
+            genre = str(orig_row["genre"])
+            topic = str(orig_row["topic"])
+            if sid in showcase_ids:
+                showcase_map[sid] = {"id": sid, "genre": genre, "topic": topic, "variants": {}}
+
+            # 原样保留 Original_AI / S1 / S2
+            for code in ("Original_AI", "S1_Rule_Synonym", "S2_LLM_Paraphrase"):
+                r = grp[grp["strategy_code"] == code].iloc[0].to_dict()
+                exp2_rows.append(r)
+                if sid in showcase_map:
+                    showcase_map[sid]["variants"][code] = {
+                        "text": str(r["text"]),
+                        "roberta_ai_prob": float(r["roberta_ai_prob"]),
+                        "fast_detectgpt_prob": float(r["fast_detectgpt_prob"]),
+                        "ensemble_ai_prob": float(r["ensemble_ai_prob"]),
+                        "ppl": float(r["ppl"]),
+                        "sent_len_cv": float(r["sent_len_cv"]),
+                        "semantic_similarity": float(r["semantic_similarity"]),
+                    }
+
+            # 重跑新版 S3 与 S4（闭环去模板 + 少样本语体迁移）
+            s3 = rewrite_s3_burstiness_entropy(orig, seed=200 + g_idx, genre=genre, detector_suite=suite)
+            s4 = rewrite_s4_human_in_loop(orig, genre=genre, seed=300 + g_idx, detector_suite=suite, base_s3=s3)
+
+            for code, cname, txt in [
+                ("S3_Burstiness_Entropy", "S3:句式去模板+少样本闭环", s3),
+                ("S4_Human_In_Loop", "S4:人机协同深度精修", s4),
+            ]:
+                ev = suite.evaluate_all(txt)
+                sim = compute_semantic_similarity(orig, txt)
+                diag = diagnose_ai_tells(txt)
+                row_dict = {
+                    "sample_id": sid,
+                    "genre": genre,
+                    "topic": topic,
+                    "strategy_code": code,
+                    "strategy_name": cname,
+                    "semantic_similarity": sim,
+                    "cliche_count": diag["cliche_count"],
+                    "text": txt,
+                    **ev,
+                }
+                exp2_rows.append(row_dict)
+                if sid in showcase_map:
+                    showcase_map[sid]["variants"][code] = {
+                        "text": txt,
+                        "roberta_ai_prob": ev["roberta_ai_prob"],
+                        "fast_detectgpt_prob": ev["fast_detectgpt_prob"],
+                        "ensemble_ai_prob": ev["ensemble_ai_prob"],
+                        "ppl": ev["ppl"],
+                        "sent_len_cv": ev["sent_len_cv"],
+                        "semantic_similarity": sim,
+                    }
+            if g_idx % 4 == 0 or g_idx == len(ordered_sids):
+                print(
+                    f"      -> S3/S4 升级进度: {g_idx}/{len(ordered_sids)} (耗时 {time.time()-t1:.1f}s) | "
+                    f"最新样本 {sid}: S3={exp2_rows[-2]['roberta_ai_prob']:.3f}, S4={exp2_rows[-1]['roberta_ai_prob']:.3f}",
+                    flush=True,
+                )
+        sample_showcases = [showcase_map[sid] for sid in showcase_ids]
+    elif rescore_only and os.path.exists(exp2_csv_path):
         print("\n[EXP 2] --rescore 模式：直接读取已有 120 条实验二改写文本，使用新版检测器重新打分...", flush=True)
         prev_exp2 = pd.read_csv(exp2_csv_path)
         showcase_ids = []
@@ -220,8 +296,8 @@ def run_all_experiments(rescore_only: bool = False):
 
     # ==================== 实验三：规避手段对 KGW 文本水印识别的影响 ====================
     exp3_csv_path = os.path.join(PROC_DIR, "exp3_watermark_evasion.csv")
-    if rescore_only and os.path.exists(exp3_csv_path):
-        print("\n[EXP 3] --rescore 模式：直接复用已有 KGW 水印衰减实验结果 exp3_watermark_evasion.csv...", flush=True)
+    if (rescore_only or update_s3s4) and os.path.exists(exp3_csv_path):
+        print("\n[EXP 3] 复用已有 KGW 水印衰减实验结果 exp3_watermark_evasion.csv...", flush=True)
         df_exp3 = pd.read_csv(exp3_csv_path)
     else:
         print(f"\n[EXP 3] 正在执行规避手段对 {len(wm_corpus)} 条 KGW 水印文本的衰减破坏实验...", flush=True)
@@ -408,5 +484,6 @@ def run_all_experiments(rescore_only: bool = False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="运行四组对照实验并生成统计汇总")
     parser.add_argument("--rescore", action="store_true", help="复用已有实验二改写文本与实验三水印结果，仅用新版检测器重算全部指标")
+    parser.add_argument("--update-s3s4", action="store_true", help="复用实验一/实验三与实验二 Original/S1/S2，仅用新版闭环引擎重跑 S3/S4 并更新汇总")
     args = parser.parse_args()
-    run_all_experiments(rescore_only=args.rescore)
+    run_all_experiments(rescore_only=args.rescore, update_s3s4=args.update_s3s4)
