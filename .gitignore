@@ -5,3 +5,8 @@ __pycache__/
 *.pyc
 .DS_Store
 data/raw/tmp_*
+~$*.docx
+*.tmp
+*.bak
+*.log
+report/cover_template.docx
