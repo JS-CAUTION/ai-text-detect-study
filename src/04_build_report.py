@@ -39,7 +39,21 @@ def set_cell_margins(cell, top=80, bottom=80, left=110, right=110):
 def add_styled_table(doc: Document, headers: list[str], rows: list[list[str]], col_widths=None):
     table = doc.add_table(rows=len(rows) + 1, cols=len(headers))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.style = "Table Grid"
+    try:
+        table.style = "Table Grid"
+    except KeyError:
+        tbl_pr = table._tbl.tblPr
+        borders = parse_xml(
+            f'<w:tblBorders {nsdecls("w")}>'
+            '<w:top w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
+            '<w:left w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
+            '<w:bottom w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
+            '<w:right w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
+            '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+            '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+            '</w:tblBorders>'
+        )
+        tbl_pr.append(borders)
 
     # 表头
     hdr_cells = table.rows[0].cells
@@ -81,7 +95,17 @@ def add_styled_table(doc: Document, headers: list[str], rows: list[list[str]], c
 
 
 def add_heading(doc: Document, text: str, level: int = 1):
-    h = doc.add_heading(text, level=level)
+    style_name = f"Heading {level}"
+    if style_name in doc.styles:
+        h = doc.add_heading(text, level=level)
+    else:
+        h = doc.add_paragraph()
+        h.paragraph_format.space_before = Pt(14 if level == 1 else 10)
+        h.paragraph_format.space_after = Pt(6 if level == 1 else 4)
+        h.paragraph_format.keep_with_next = True
+        r = h.add_run(text)
+        r.bold = True
+        r.font.size = Pt(14 if level == 1 else 12)
     for run in h.runs:
         run.font.name = "微软雅黑"
         run._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
@@ -109,7 +133,16 @@ def add_body(doc: Document, text: str, bold_prefix: str = None, indent: bool = T
 
 
 def add_bullet(doc: Document, bold_prefix: str, text: str):
-    p = doc.add_paragraph(style="List Bullet")
+    if "List Bullet" in doc.styles:
+        p = doc.add_paragraph(style="List Bullet")
+    else:
+        p = doc.add_paragraph()
+        p.paragraph_format.left_indent = Inches(0.28)
+        p.paragraph_format.first_line_indent = Inches(-0.16)
+        rb = p.add_run("• ")
+        rb.font.size = Pt(10.2)
+        rb.font.name = "宋体"
+        rb._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
     p.paragraph_format.line_spacing = 1.3
     p.paragraph_format.space_after = Pt(3)
     r1 = p.add_run(bold_prefix)
@@ -150,7 +183,8 @@ def build_report():
     df_exp3 = pd.read_csv(os.path.join(PROC_DIR, "exp3_watermark_evasion.csv"))
     df_exp4 = pd.read_csv(os.path.join(PROC_DIR, "exp4_multimodal_simulation.csv"))
 
-    doc = Document()
+    cover_tpl = os.path.join(REPORT_DIR, "cover_template.docx")
+    doc = Document(cover_tpl) if os.path.exists(cover_tpl) else Document()
     for sec in doc.sections:
         sec.top_margin = Inches(0.85)
         sec.bottom_margin = Inches(0.85)
