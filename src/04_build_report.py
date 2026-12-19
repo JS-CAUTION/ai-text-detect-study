@@ -64,10 +64,10 @@ def add_styled_table(doc: Document, headers: list[str], rows: list[list[str]], c
         run = p.add_run(h)
         run.bold = True
         run.font.size = Pt(9.5)
-        run.font.color.rgb = RGBColor(255, 255, 255)
+        run.font.color.rgb = RGBColor(0, 0, 0)
         run.font.name = "微软雅黑"
         run._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
-        set_cell_bg(hdr_cells[j], "2B5B84")
+        set_cell_bg(hdr_cells[j], "E6E6E6")
         set_cell_margins(hdr_cells[j])
 
     # 数据行
@@ -109,7 +109,7 @@ def add_heading(doc: Document, text: str, level: int = 1):
     for run in h.runs:
         run.font.name = "微软雅黑"
         run._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
-        run.font.color.rgb = RGBColor(27, 59, 95) if level <= 2 else RGBColor(45, 75, 110)
+        run.font.color.rgb = RGBColor(0, 0, 0)
     return h
 
 
@@ -171,7 +171,7 @@ def add_figure(doc: Document, img_path: str, caption: str, width_in: float = 6.1
     r = p_cap.add_run(caption)
     r.bold = True
     r.font.size = Pt(9.5)
-    r.font.color.rgb = RGBColor(70, 70, 70)
+    r.font.color.rgb = RGBColor(0, 0, 0)
     r.font.name = "微软雅黑"
     r._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
 
@@ -199,7 +199,7 @@ def build_report():
     rt = p_title.add_run("面向中文 AI 写作场景的“去 AI 味”：\n文本 AI 检测、去 AI 特征攻防研究与教师端综合研判")
     rt.bold = True
     rt.font.size = Pt(18)
-    rt.font.color.rgb = RGBColor(27, 59, 95)
+    rt.font.color.rgb = RGBColor(0, 0, 0)
     rt.font.name = "微软雅黑"
     rt._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
 
@@ -208,7 +208,7 @@ def build_report():
     p_sub.paragraph_format.space_after = Pt(14)
     rs = p_sub.add_run("《开源人工智能》课程研究与攻防验证报告  |  纯中文多文体实证研究")
     rs.font.size = Pt(11)
-    rs.font.color.rgb = RGBColor(90, 90, 90)
+    rs.font.color.rgb = RGBColor(0, 0, 0)
     rs.font.name = "微软雅黑"
     rs._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
 
